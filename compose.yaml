@@ -1,0 +1,48 @@
+services:
+  scanner:
+    build: .
+    restart: unless-stopped
+    init: true
+    shm_size: "256mb"
+    env_file: backend/.env
+    environment:
+      SCANNER_SOURCE: ${SCANNER_SOURCE:-browser}
+      STREAMING_ENABLED: "false"
+      BROWSER_HEADLESS: "true"
+      BROWSER_CHANNEL: ""
+      BROWSER_CDP_URL: ""
+      BROWSER_PROFILE_PATH: /data/browser-profile
+      DISCOVERY_INTERVAL_SECONDS: "5"
+      QUALIFIED_REFRESH_SECONDS: ${QUALIFIED_REFRESH_SECONDS:-1}
+      CANDIDATE_MARKET_REFRESH_SECONDS: "60"
+      DATABASE_PATH: /data/scanner.db
+      FRONTEND_PATH: /app/frontend
+      STREAMING_COMPARISON_LOG: /data/streaming_comparison.jsonl
+    volumes:
+      - scanner-data:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  proxy:
+    image: caddy:2
+    profiles: [public]
+    restart: unless-stopped
+    env_file: deploy/.env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      scanner:
+        condition: service_healthy
+volumes:
+  scanner-data:
+  caddy-data:
+  caddy-config:

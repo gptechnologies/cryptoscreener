@@ -1,0 +1,10 @@
+services:
+  scanner:
+    command: ["/app/start-interactive.sh"]
+    stop_grace_period: 30s
+    environment:
+      SCANNER_SOURCE: "browser"
+      BROWSER_HEADLESS: "false"
+      DISPLAY: ":99"
+    ports:
+      - "127.0.0.1:6080:6080"

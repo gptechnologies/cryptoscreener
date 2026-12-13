@@ -33,17 +33,17 @@ def candle(volume, age_ms=0):
     )
 
 
-def test_lowercase_discovery_address_resolves_canonical_and_qualifies(tmp_path):
+def test_canonical_discovery_address_qualifies(tmp_path):
     async def scenario():
         db = Database(tmp_path / "scanner.db")
         scanner = Scanner(Settings(), db)
         try:
-            assert db.add_discovered("solana", PAIR.lower(), "TEST")
+            assert db.add_discovered("solana", PAIR, "TEST")
             assert not db.add_discovered("solana", PAIR, "TEST")
             pair_id = db.get_pair_by_address("solana", PAIR)["id"]
 
-            async def search(discovery_key):
-                assert discovery_key == PAIR.lower()
+            async def search(discovery_key, **kwargs):
+                assert discovery_key == PAIR
                 return metadata()
 
             async def first_candle(pair, resolution):
@@ -52,7 +52,7 @@ def test_lowercase_discovery_address_resolves_canonical_and_qualifies(tmp_path):
                 return candle(5_001)
 
             scanner.api.search_pair = search
-            scanner.browser.first_candle = first_candle
+            scanner.candles.first_candle = first_candle
             await scanner._evaluate(pair_id)
 
             pair = db.get_pair(pair_id)
@@ -63,7 +63,7 @@ def test_lowercase_discovery_address_resolves_canonical_and_qualifies(tmp_path):
             assert len(db.qualified()) == 1
             assert not db.candidates()  # Qualified rows leave the active candidate table.
         finally:
-            await scanner.api.close()
+            await scanner.stop()
             db.close()
 
     asyncio.run(scenario())
@@ -74,10 +74,10 @@ def test_closed_candles_advance_then_fail(tmp_path):
         db = Database(tmp_path / "scanner.db")
         scanner = Scanner(Settings(), db)
         try:
-            db.add_discovered("solana", PAIR.lower(), "TEST")
+            db.add_discovered("solana", PAIR, "TEST")
             pair_id = db.get_pair_by_address("solana", PAIR)["id"]
 
-            async def search(_):
+            async def search(_, **kwargs):
                 return metadata()
 
             volumes = {1: 4_999, 5: 9_999, 60: 99_999}
@@ -86,7 +86,7 @@ def test_closed_candles_advance_then_fail(tmp_path):
                 return candle(volumes[resolution], age_ms=3_700_000)
 
             scanner.api.search_pair = search
-            scanner.browser.first_candle = first_candle
+            scanner.candles.first_candle = first_candle
             await scanner._evaluate(pair_id)
             assert db.get_pair(pair_id)["stage"] == "5m"
             await scanner._evaluate(pair_id)
@@ -97,7 +97,7 @@ def test_closed_candles_advance_then_fail(tmp_path):
             assert not db.qualified()
             assert not db.add_discovered("solana", PAIR, "TEST")
         finally:
-            await scanner.api.close()
+            await scanner.stop()
             db.close()
 
     asyncio.run(scenario())

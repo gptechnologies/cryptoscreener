@@ -1,0 +1,56 @@
+# Always-on ChainIdeas on OVH
+
+Use one Ubuntu 22.04, 24.04 or 26.04 VPS. The VPS runs Chromium, FastAPI and Caddy. The site requires a password. Its database, browser profile and certificates live in Docker volumes on the server. A fresh server starts with Solana selected and its own empty history. You can close the website, disconnect SSH and turn off the Mac.
+
+## Install or update from the Mac
+
+Confirm the VPS is running in OVH and copy its current public IPv4. Replace `VPS_IPV4` below. SSH uses the `ubuntu` account by default. For another account, append the login name after the IP. The account needs sudo. If OVH issued a temporary password, sign in once using `ssh ubuntu@VPS_IPV4`, change the password and exit.
+
+From the CryptoScanner directory on your Mac, run
+
+```bash
+bash scripts/deploy-ovh.sh VPS_IPV4
+```
+
+The server downloads the exact GitHub commit checked out on the Mac. Push updates before deploying them. The installer requires curl, Python 3 and sudo on Ubuntu. It installs Docker if absent. Updates briefly pause the service to back up the existing source, configuration and data to a private folder under `~/chainideas-backups`. Keep enough disk space for the backup and image build. A failed backup stops the update. Keep using the same VPS login and `~/chainideas` project directory to reuse the volumes.
+
+On first install, choose a website password of at least 12 characters. Open the printed HTTPS address and sign in as `scanner`. The default address is `https://VPS_IPV4.sslip.io` with the actual IP substituted. Existing domains, login credentials and website allowlists are retained. A fresh install allows password-protected access from any network. Optional API keys must be configured separately on the server in `~/chainideas/backend/.env`.
+
+The installer checks the two filtered tabs, Solana Trending 24H when enabled, the frontend, snapshot and event stream. Open **Details** in the app to see the current tab states. If a site challenge appears, use the [private desktop](INTERACTIVE_BROWSER.md). An upstream block can interrupt discovery even while HTTPS works.
+
+## If SSH or the site times out
+
+In the OVH control panel check the VPS status and IPv4, then the network firewall for that IP. Allow inbound TCP 22 from your current public IP for SSH. Allow TCP 80 for certificate validation and 443 from the networks that should reach the website. Keep 8000, 5900, 6080 and 9222 private. If the server firewall also filters SSH, use the OVH KVM console to check `sudo ufw status` and `sudo systemctl status ssh`. Keep the console open until a new SSH login succeeds. [OVH firewall guide](https://support.us.ovhcloud.com/hc/en-us/articles/115001729044-Enabling-and-configuring-the-Edge-Network-Firewall)
+
+If SSH is unavailable, you can also install from the OVH console as the same Ubuntu user. Replace the IP in the last line. These commands install the latest pushed main branch.
+
+```bash
+release=$(mktemp -d) &&
+cd "$release" &&
+curl -fSL --retry 2 https://codeload.github.com/gptechnologies/cryptoscreener/tar.gz/refs/heads/main -o source.tgz &&
+tar -xzf source.tgz --strip-components=1 &&
+bash deploy/install-release.sh VPS_IPV4
+```
+
+If the website returns 403 after an IP change, check the existing allowlist. To restrict access to the current SSH client IP, run the following **in an SSH session** on the VPS.
+
+```bash
+cd ~/chainideas
+sudo python3 deploy/access.py "${SSH_CONNECTION%% *}" &&
+sudo docker compose --profile public up -d --force-recreate proxy
+```
+
+## Check a running installation
+
+Run on the VPS
+
+```bash
+cd ~/chainideas
+sudo docker compose --profile public ps
+python3 deploy/verify.py --wait 360
+sudo docker compose --profile public logs --tail=80 scanner proxy
+```
+
+The optional provider settings take effect after `sudo docker compose --profile public up -d`. Docker starts on boot, and Compose restarts crashed services. A manually stopped installation can be started with the same command. To preserve data, keep the named volumes. Restoring a backup requires stopping the scanner and restoring the matching configuration and data together. Changes since the backup would be lost.
+
+The hosted smoke test in GitHub Actions checks the containers with external discovery blocked during the test. Only the VPS check can confirm live feeds on your server.

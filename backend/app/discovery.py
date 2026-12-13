@@ -40,7 +40,7 @@ def pairs_from_frame(payload: str | bytes) -> list[dict]:
                 base = value.get("baseToken") or {}
                 symbol = base.get("symbol") if isinstance(base, dict) else None
                 symbol = symbol or value.get("baseTokenSymbol") or value.get("symbol") or "…"
-                found[address.lower()] = {"address": address, "symbol": str(symbol)[:40]}
+                found[address] = {"address": address, "symbol": str(symbol)[:40]}
             for child in value.values():
                 if isinstance(child, (list, dict)):
                     visit(child, depth + 1, current_chain)

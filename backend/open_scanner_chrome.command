@@ -1,7 +1,5 @@
 #!/bin/zsh
-# Starts a dedicated, normal Chrome profile that the scanner can attach to.
-# This intentionally does not use Playwright's browser flags.
-open -na "Google Chrome" --args \
-  --user-data-dir="$PWD/.scanner-chrome-profile" \
-  --remote-debugging-address=127.0.0.1 \
-  --remote-debugging-port=9222
+# Use the same profile and discovery URL as the app launcher.
+set -e
+cd "$(dirname "$0")"
+exec .venv/bin/python -c 'import asyncio; from app.browser_runtime import ensure_local_chrome; from app.config import settings; asyncio.run(ensure_local_chrome(settings))'

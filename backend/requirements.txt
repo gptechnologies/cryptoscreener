@@ -3,4 +3,5 @@ uvicorn[standard]>=0.30,<1
 httpx>=0.27,<1
 playwright==1.60.0
 python-dotenv>=1,<2
+websockets>=13,<16
 pytest>=8,<9

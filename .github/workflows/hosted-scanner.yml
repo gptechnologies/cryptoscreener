@@ -1,0 +1,54 @@
+name: Hosted scanner smoke test
+on:
+  push:
+    branches: [main]
+    paths: ['Dockerfile', 'compose.yaml', 'deploy/**', 'backend/**', 'frontend/**', '.github/workflows/hosted-scanner.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the production image with the private desktop
+        run: |
+          cp backend/.env.example backend/.env
+          python3 deploy/configure.py
+          python3 deploy/browser-mode.py interactive
+          hash=$(printf '%s\n' smoke-test-only | docker run --rm -i caddy:2 caddy hash-password --algorithm bcrypt)
+          printf "SCANNER_DOMAIN=localhost\nSCANNER_USERNAME=scanner\nSCANNER_PASSWORD_HASH='%s'\n" "$hash" > deploy/.env
+          # Check Linux startup independently of external provider access.
+          echo 'services: {scanner: {extra_hosts: ["dexscreener.com:127.0.0.1"]}}' > smoke.yaml
+          sed -i '/^COMPOSE_FILE=/s/$/:smoke.yaml/' .env
+          docker compose --profile public up -d --build --wait --wait-timeout 180
+      - name: Check HTTPS, login, API and browser recovery after a forced restart
+        run: |
+          for phase in first restart; do
+            if [[ "$phase" == restart ]]; then
+              docker compose kill -s SIGKILL scanner
+              docker compose up -d --force-recreate --wait --wait-timeout 120 scanner
+            fi
+            curl -fsS --retry 6 --retry-all-errors http://127.0.0.1:6080/vnc.html -o /dev/null
+            test "$(curl -ksS --retry 6 --retry-all-errors -o /dev/null -w '%{http_code}' https://localhost/api/snapshot)" = 401
+            curl -kfSs --retry 6 --retry-all-errors -u scanner:smoke-test-only https://localhost/ | grep -qi '<html'
+            curl -kfSs -u scanner:smoke-test-only https://localhost/api/snapshot | python3 -c 'import json,sys; assert "qualified" in json.load(sys.stdin)'
+            python3 - <<'PY'
+          import json, time, urllib.request
+          for _ in range(30):
+              with urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5) as response:
+                  health = json.load(response)
+              if health['browser_connected'] and health['trending_discovery']['last_navigation_at']:
+                  assert set(health['discovery_views']) == {'5m', '1h'}
+                  assert all(view['last_navigation_at'] for view in health['discovery_views'].values())
+                  break
+              time.sleep(1)
+          else:
+              raise SystemExit('Browser did not start all three tabs')
+          PY
+          done
+      - if: failure()
+        run: docker compose --profile public logs --tail=100

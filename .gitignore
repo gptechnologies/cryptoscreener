@@ -1,4 +1,5 @@
 .venv/
+.DS_Store
 __pycache__/
 .pytest_cache/
 .ruff_cache/
@@ -7,9 +8,16 @@ __pycache__/
 *.db-shm
 *.db-wal
 .env
+.env.local
 .browser-profile/
 .scanner-chrome-profile/
 frontend/node_modules/
 frontend/dist/
 .playwright-cli/
 output/
+streaming_comparison.jsonl*
+backend/logs/
+backend/.scanner.pid
+backend/.launcher.lock
+
+*.db.pre-browser.bak

@@ -1,0 +1,56 @@
+{
+  "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA": {
+    "source": "https://raw.githubusercontent.com/pump-fun/pump-public-docs/main/idl/pump_amm.json",
+    "sha256": "2091433899b07d003d98118ae6cd3c628960fd393b40710b6e15bce6d0e7f2d1",
+    "instructions": {
+      "create_pool": {
+        "discriminator": [
+          233,
+          146,
+          209,
+          142,
+          207,
+          104,
+          64,
+          188
+        ],
+        "pool_index": 0,
+        "account_count": 18
+      }
+    }
+  },
+  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": {
+    "source": "https://raw.githubusercontent.com/pump-fun/pump-public-docs/main/idl/pump.json",
+    "sha256": "ffe966c42f1af41652ee753fe2f1e3f7cd4077d7e6f49faf3138959c8b56064b",
+    "instructions": {
+      "create": {
+        "discriminator": [
+          24,
+          30,
+          200,
+          40,
+          5,
+          28,
+          7,
+          119
+        ],
+        "pool_index": 2,
+        "account_count": 14
+      },
+      "create_v2": {
+        "discriminator": [
+          214,
+          144,
+          76,
+          236,
+          95,
+          139,
+          49,
+          180
+        ],
+        "pool_index": 2,
+        "account_count": 16
+      }
+    }
+  }
+}

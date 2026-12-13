@@ -1,0 +1,252 @@
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Button, TableCell } from './ui.jsx'
+import { addedTime, dateTime } from '../formatting.js'
+
+export const CLEAR_SCOPE_NAMES = {
+  unpinned: 'Volume Screener',
+  pinned: 'Pinned Screener',
+  watchlist: 'Watchlist',
+  discovery: 'Discovery',
+  streaming: 'Streaming',
+}
+
+const CLEAR_CONSEQUENCES = {
+  watchlist: 'These entries will not be added to the Watchlist again automatically. Screener pools are preserved.',
+  streaming: 'Their underlying Volume and Pinned Screener rows will also be deleted.',
+  discovery: 'Any matching saved screener rows will also be deleted.',
+}
+
+export function useRowSelection(resetKey, validIds = null) {
+  const [selected, setSelected] = useState(() => new Set())
+  useEffect(() => { setSelected(new Set()) }, [resetKey])
+  useEffect(() => {
+    if (!validIds) return
+    const valid = new Set(validIds)
+    setSelected(previous => [...previous].some(id => !valid.has(id))
+      ? new Set([...previous].filter(id => valid.has(id))) : previous)
+  }, [validIds])
+  const toggle = useCallback((id) => {
+    setSelected(previous => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }, [])
+  function togglePage(ids) {
+    setSelected(previous => {
+      const next = new Set(previous)
+      const all = ids.length > 0 && ids.every(id => next.has(id))
+      for (const id of ids) { if (all) next.delete(id); else next.add(id) }
+      return next
+    })
+  }
+  async function clear(onClear, scope, ids) {
+    const result = await onClear(scope, ids)
+    if (result) setSelected(previous => new Set([...previous].filter(id => !result.deleted_ids.includes(id) && !result.skipped_ids.includes(id))))
+  }
+  return { selected, toggle, togglePage, clear }
+}
+
+export function RowCheckbox({ checked, onChange, label, disabled = false }) {
+  return <input type="checkbox" className="row-checkbox" aria-label={label}
+    checked={checked} disabled={disabled} onChange={onChange} />
+}
+
+export function AddedTimeCheckbox({ addedAt, checked, onChange, token, disabled }) {
+  const date = new Date(addedAt)
+  const known = addedAt > 0 && Number.isFinite(date.getTime())
+  const description = known ? `Added ${dateTime(addedAt)} (New York time)` : 'Added time unavailable'
+  return <label className="row-added-selection" title={description}>
+    {known ? <time className="row-added-clock" dateTime={date.toISOString()}>{addedTime(date)}</time>
+      : <span className="row-added-clock">—</span>}
+    <RowCheckbox checked={checked} onChange={onChange} label={`Select ${token}`} disabled={disabled} />
+  </label>
+}
+
+export function SelectPageCheckbox({ ids, selection, title, disabled, allMatches = false }) {
+  const input = useRef(null)
+  const count = ids.filter(id => selection.selected.has(id)).length
+  useEffect(() => { if (input.current) input.current.indeterminate = count > 0 && count < ids.length }, [count, ids.length])
+  return <input ref={input} type="checkbox" className="row-checkbox" checked={ids.length > 0 && count === ids.length}
+    aria-label={`Select all ${allMatches ? 'matching rows' : 'rows on this page'} in ${title}`}
+    title={allMatches ? `Select or deselect all ${ids.length} matching rows` : 'Select / deselect this page'}
+    disabled={disabled || !ids.length} onChange={() => selection.togglePage(ids)} />
+}
+
+export function ClearSelectedButton({ selection, scope, onClear, pendingAction, label = 'CLEAR SCREENER' }) {
+  const [confirmIds, setConfirmIds] = useState(null)
+  const confirmation = useRef(null)
+  const titleId = useId()
+  const descriptionId = useId()
+  const count = selection.selected.size
+
+  useLayoutEffect(() => {
+    const dialog = confirmation.current
+    if (dialog && !dialog.open) dialog.showModal()
+  }, [confirmIds])
+
+  function dismiss() {
+    confirmation.current.close()
+    setConfirmIds(null)
+  }
+
+  function submit(event) {
+    event.preventDefault()
+    if (pendingAction) return
+    dismiss()
+    selection.clear(onClear, scope, confirmIds)
+  }
+
+  return <>
+    <Button variant="stone" size="sm" className="clear-all-button" type="button" aria-haspopup="dialog"
+      disabled={Boolean(pendingAction) || !count} onClick={() => setConfirmIds([...selection.selected])}>
+      {pendingAction?.kind === 'clear' && pendingAction.scope === scope ? 'CLEARING…' : `${label}${count ? ` (${count})` : ''}`}
+    </Button>
+    {confirmIds && createPortal(
+      <dialog ref={confirmation} className="clear-rows-dialog" aria-labelledby={titleId} aria-describedby={descriptionId}
+        onCancel={event => { event.preventDefault(); dismiss() }}>
+        <form onSubmit={submit}>
+          <h2 id={titleId}>Remove {confirmIds.length} selected {confirmIds.length === 1 ? 'row' : 'rows'} from {CLEAR_SCOPE_NAMES[scope]}?</h2>
+          <p id={descriptionId}>{scope === 'watchlist'
+            ? CLEAR_CONSEQUENCES.watchlist
+            : ['This permanently removes saved pool data and prevents these exact pools from appearing again.', CLEAR_CONSEQUENCES[scope], 'This cannot be undone.'].filter(Boolean).join(' ')}</p>
+          <div className="clear-rows-dialog-actions">
+            <Button variant="stone" size="sm" type="button" onClick={dismiss}>Cancel</Button>
+            <Button variant="stone" size="sm" type="submit" className="clear-rows-confirm" disabled={Boolean(pendingAction)}>Remove Selected</Button>
+          </div>
+        </form>
+      </dialog>,
+      document.body
+    )}
+  </>
+}
+
+export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove }) {
+  const [openAt, setOpenAt] = useState(null)
+  const trigger = useRef(null)
+  const popup = useRef(null)
+  const anchorPosition = useRef(null)
+  const menuId = useId()
+  const open = Boolean(openAt && !disabled)
+
+  // Live sorting can move the anchor while the menu is open.
+  useLayoutEffect(() => {
+    if (!open) return
+    const menu = popup.current
+    const anchor = trigger.current.getBoundingClientRect()
+    anchorPosition.current = anchor
+    const { width, height } = menu.getBoundingClientRect()
+    const margin = 8
+    const gap = 4
+    const above = anchor.top - gap - height
+    const below = anchor.bottom + gap
+    const top = below + height > window.innerHeight - margin && above >= margin ? above : below
+    menu.style.left = `${Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin))}px`
+    menu.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`
+  })
+
+  useLayoutEffect(() => {
+    if (!open) return undefined
+    const button = trigger.current
+    const menu = popup.current
+    const items = menu.querySelectorAll('[role="menuitem"]')
+    items[openAt === 'last' ? items.length - 1 : 0].focus({ preventScroll: true })
+
+    function dismissOutside(event) {
+      if (!button.contains(event.target) && !menu.contains(event.target)) setOpenAt(null)
+    }
+    function dismissOnMove() {
+      if (menu.contains(document.activeElement)) button.focus({ preventScroll: true })
+      setOpenAt(null)
+    }
+    function dismissOnScroll() {
+      const { left, top } = button.getBoundingClientRect()
+      const anchor = anchorPosition.current
+      // Scroll anchoring can emit a scroll event while keeping the trigger in place.
+      if (Math.abs(left - anchor.left) >= 1 || Math.abs(top - anchor.top) >= 1) dismissOnMove()
+    }
+    document.addEventListener('pointerdown', dismissOutside)
+    window.addEventListener('scroll', dismissOnScroll, true)
+    window.addEventListener('resize', dismissOnMove)
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside)
+      window.removeEventListener('scroll', dismissOnScroll, true)
+      window.removeEventListener('resize', dismissOnMove)
+    }
+  }, [openAt, open])
+
+  useEffect(() => {
+    if (disabled && openAt) setOpenAt(null)
+  }, [disabled, openAt])
+
+  function closeAndFocusTrigger() {
+    setOpenAt(null)
+    trigger.current.focus({ preventScroll: true })
+  }
+
+  function handleMenuKey(event) {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault()
+      closeAndFocusTrigger()
+      return
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    const items = [...popup.current.querySelectorAll('[role="menuitem"]')]
+    const current = items.indexOf(document.activeElement)
+    let next = 0
+    if (event.key === 'End') next = items.length - 1
+    if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length
+    if (event.key === 'ArrowDown') next = (current + 1) % items.length
+    items[next].focus({ preventScroll: true })
+  }
+
+  function chooseAction(event, action) {
+    closeAndFocusTrigger()
+    action(event.detail === 0 ? trigger.current : null)
+  }
+
+  return <div className="row-actions" data-no-expand>
+    <button type="button" ref={trigger} className="row-menu-trigger" data-pool-id={id}
+      title={`Actions for ${token}`} aria-label={`Actions for ${token}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
+      aria-disabled={disabled || undefined} onClick={() => { if (!disabled) setOpenAt(current => current ? null : 'first') }}
+      onKeyDown={event => {
+        if (disabled || !['ArrowDown', 'ArrowUp'].includes(event.key)) return
+        event.preventDefault()
+        setOpenAt(event.key === 'ArrowUp' ? 'last' : 'first')
+      }}>
+      <span aria-hidden="true">•••</span>
+    </button>
+    {open && createPortal(
+      <div ref={popup} id={menuId} className="row-action-menu" role="menu" aria-label={`Actions for ${token}`}
+        data-no-expand onKeyDown={handleMenuKey} onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== trigger.current) setOpenAt(null)
+        }}>
+        {onPin && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, onPin)}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M8 3h8l-1 6 4 4v2H5v-2l4-4-1-6Z M12 15v7" />
+          </svg>
+          {pinned ? 'Unpin' : 'Pin'}
+        </button>}
+        <button type="button" role="menuitem" tabIndex={-1} className="row-menu-remove" onClick={event => chooseAction(event, onRemove)}>
+          <span aria-hidden="true">×</span>Remove
+        </button>
+      </div>,
+      document.body
+    )}
+  </div>
+}
+
+export function ExpandableTokenCell({ token, expanded, detailsId, onExpand, className = '', children }) {
+  return <TableCell className={`expandable-token-cell ${className}`} onClick={event => {
+    if (event.target.closest('button, a, input, label, select, textarea, [data-no-expand]')) return
+    // Selecting text should not open or close the details.
+    if (window.getSelection()?.toString()) return
+    onExpand()
+  }}>
+    <button type="button" className="cell-expand-keyboard" aria-expanded={expanded} aria-controls={detailsId}
+      aria-label={`${expanded ? 'Collapse' : 'Expand'} ${token} details`} onClick={onExpand} />
+    {children}
+  </TableCell>
+}

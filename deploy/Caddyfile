@@ -1,0 +1,14 @@
+{$SCANNER_DOMAIN} {
+    @allowed remote_ip {$SCANNER_ALLOWED_IPS:0.0.0.0/0 ::/0}
+    handle @allowed {
+        basic_auth {
+            {$SCANNER_USERNAME} {$SCANNER_PASSWORD_HASH}
+        }
+        reverse_proxy scanner:8000 {
+            flush_interval -1
+        }
+    }
+    handle {
+        respond "Access restricted" 403
+    }
+}

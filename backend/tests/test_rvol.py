@@ -57,69 +57,33 @@ def test_insufficient_missing_stale_and_zero_baselines():
     assert current_rvol(zeros, 1, timestamp) == (None, None, bar(zeros[-1].timestamp_ms, 25))
 
 
-def test_raw_rvol_snapshot_and_three_timeframe_schedule(tmp_path, monkeypatch):
-    fixed_now = now_ms()
-    monkeypatch.setattr(scanner_module, "now_ms", lambda: fixed_now)
-
+def test_rvol_retirement_preserves_history_without_creating_jobs(tmp_path):
+    path = tmp_path / 'scanner.db'
+    db = Database(path)
+    db.add_discovered('solana', PAIR, 'TEST')
+    pair_id = db.get_pair_by_address('solana', PAIR)['id']
+    db.qualify(pair_id, '1m', 5001)
+    assert db.due_rvol() == []
+    with db.transaction():
+        db.conn.execute("INSERT INTO qualified_rvol (pair_id,timeframe,rvol,last_checked_at,last_error,next_check_at) VALUES (?, '1m', 2, 1, 'old failure', 0)", (pair_id,))
+    db.close()
+    db = Database(path)
+    assert db.conn.execute('SELECT COUNT(*) FROM qualified_rvol').fetchone()[0] == 1
+    assert db.qualified()[0]['rvol_1m'] == 2
+    assert not any('rvol' in key for key in db.qualified(compact=True)[0])
     async def scenario():
-        db = Database(tmp_path / "scanner.db")
         scanner = Scanner(Settings(), db)
         try:
-            db.add_discovered("solana", PAIR.lower(), "TEST")
-            pair = db.get_pair_by_address("solana", PAIR)
-            db.set_metadata(pair["id"], {
-                "pairAddress": PAIR, "dexId": "pumpswap",
-                "baseToken": {"address": "B" * 32, "symbol": "TEST"},
-                "quoteToken": {"address": "So11111111111111111111111111111111111111112"},
-            })
-            db.qualify(pair["id"], "1m", 5001.0)
-            due = db.due_rvol()
-            assert {row["timeframe"] for row in due} == {"1m", "5m", "1h"}
-
-            async def bars(_, resolution):
-                return window(resolution, fixed_now, active_volume=25.0)
-
-            scanner.browser.bars = bars
-            for row in due:
-                await scanner._update_rvol(row)
-            item = db.qualified()[0]
-            for timeframe in ("1m", "5m", "1h"):
-                assert item[f"rvol_{timeframe}"] == 5.0
-                assert item[f"avg_vol_{timeframe}_9"] == 5.0
-                assert isinstance(item[f"rvol_{timeframe}"], float)
-
-            async def updated_bars(_, resolution):
-                return window(resolution, fixed_now, active_volume=50.0)
-
-            scanner.browser.bars = updated_bars
-            await scanner._update_rvol({**due[0], "previous_rvol": 5.0, "previous_baseline": 5.0})
-            assert db.qualified()[0][f"rvol_{due[0]['timeframe']}"] == 10.0
-
-            db.rvol_error(pair["id"], "1m", "temporary failure", 30)
-            assert db.qualified()[0]["rvol_1m"] is None
-            assert db.qualified()[0]["rvol_5m"] == 5.0
+            health = scanner.health()
+            assert health['rvol_enabled'] is False
+            assert not any('rvol' in key for key in health['errors'])
+            assert 'estimated_rvol_cycle_seconds' not in health
+            rpm = scanner.candles.effective_rpm()
+            assert scanner.candles.lane_rates() == {'candidate': rpm * 11 / 12, 'backfill': rpm / 12}
+            scanner.start()
+            assert {task.get_name() for task in scanner.tasks} == {'discovery', 'candidates', 'market', 'metadata', 'intake', 'trending', 'watchlist-analytics'}
+            # Stop before the event loop dispatches any background work.
         finally:
-            await scanner.api.close()
-            db.close()
-
+            await scanner.stop()
     asyncio.run(scenario())
-
-
-def test_existing_qualified_pair_gets_rvol_schedule_on_upgrade(tmp_path):
-    path = tmp_path / "scanner.db"
-    db = Database(path)
-    db.add_discovered("solana", PAIR, "TEST")
-    pair_id = db.get_pair_by_address("solana", PAIR)["id"]
-    db.qualify(pair_id, "1m", 5001.0)
     db.close()
-
-    # Simulate a database created before the RVOL table existed.
-    with sqlite3.connect(path) as connection:
-        connection.execute("DROP TABLE qualified_rvol")
-
-    upgraded = Database(path)
-    try:
-        assert {row["timeframe"] for row in upgraded.due_rvol()} == {"1m", "5m", "1h"}
-        assert upgraded.qualified()[0]["rvol_1m"] is None
-    finally:
-        upgraded.close()
