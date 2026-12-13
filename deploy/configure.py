@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure filtered browser discovery, or explicitly select Helius rollback."""
+"""Configure browser, Jupiter or Helius discovery."""
 import argparse
 import getpass
 import os
@@ -56,7 +56,7 @@ def configure(path=Path('backend/.env'), source='browser'):
         key = normalize_key(value)
         if not key:
             print('That value is not a supported key or Helius RPC URL. Please try again.')
-    if source not in ('browser', 'helius'):
+    if source not in ('browser', 'helius', 'jupiter'):
         raise ValueError('Unknown discovery source')
     values = {'SCANNER_SOURCE': source, 'STREAMING_ENABLED': 'false'}
     if source == 'helius':
@@ -85,5 +85,5 @@ def configure(path=Path('backend/.env'), source='browser'):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', choices=('browser', 'helius'), default='browser')
+    parser.add_argument('--source', choices=('browser', 'helius', 'jupiter'), default='browser')
     configure(source=parser.parse_args().source)

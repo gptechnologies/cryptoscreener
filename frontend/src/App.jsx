@@ -1180,10 +1180,11 @@ export default function App() {
     <div className="scanner-summary">
       <span>LIQ ≥ $5K · FIRST CANDLE: 1M ≥ {money(health?.thresholds?.['1m'] ?? 5000)} · 5M ≥ {money(health?.thresholds?.['5m'] ?? 10000)} · 1H ≥ {money(health?.thresholds?.['1h'] ?? 100000)}</span>
       <span>{health?.candidate_count ?? 0} CHECKING · {health?.screening_count ?? 0} SCREENING · {health?.screener_count ?? qualifiedPairs.length} SAVED · {health?.qualified_count ?? qualifiedPairs.length} VERIFIED · MARKET {Number(health?.market_refresh_seconds ?? 10).toFixed(health?.market_refresh_seconds % 1 ? 1 : 0)}S</span>
-      {Object.entries(health?.discovery_views || {}).map(([window, state]) => <a key={window} href={state.url} target="_blank" rel="noreferrer">{window.toUpperCase()} DISCOVERY ↗</a>)}
+      {Object.entries(health?.discovery_views || {}).map(([window, state]) => state.url && <a key={window} href={state.url} target="_blank" rel="noreferrer">{window.toUpperCase()} DISCOVERY ↗</a>)}
     </div>
     {health?.providers && <div className="scanner-summary" title={health.providers.coverage}>
-      <span>{health.discovery_source === 'helius' ? 'SOLANA · HELIUS' : `${watchedChains.map(chain => chain.toUpperCase()).join(' + ') || 'PAUSED'} · PLAYWRIGHT`} DISCOVERY · {(health.candle_source || 'GeckoTerminal').toUpperCase()} CANDLES · DEXSCREENER QUOTES</span>
+      <span>{health.discovery_source === 'helius' ? 'SOLANA · HELIUS' : health.discovery_source === 'jupiter' ? 'SOLANA · JUPITER API' : `${watchedChains.map(chain => chain.toUpperCase()).join(' + ') || 'PAUSED'} · PLAYWRIGHT`} DISCOVERY · {(health.candle_source || 'GeckoTerminal').toUpperCase()} CANDLES · DEXSCREENER QUOTES</span>
+      {health.discovery_source === 'jupiter' && <span>{health.providers.coverage}</span>}
       {health.discovery_source === 'helius' ? <span title={health.providers.credit_note}>HELIUS TODAY {Number(health.providers.helius_credits_today).toLocaleString()} / {Number(health.providers.helius_daily_limit).toLocaleString()} · MONTH {Number(health.providers.helius_credits_month).toLocaleString()} / {Number(health.providers.helius_monthly_limit).toLocaleString()}</span> : <span>{health.discovery_diagnostics?.observations?.pending || 0} PENDING</span>}
       <span>CANDLES ≤ {Number(Number(health.providers.candle_requests_per_minute || 0).toFixed(1))}/MIN</span>
     </div>}

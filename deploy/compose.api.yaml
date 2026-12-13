@@ -1,0 +1,8 @@
+services:
+  scanner:
+    environment:
+      SCANNER_SOURCE: "jupiter"
+      DISCOVERY_INTERVAL_SECONDS: "20"
+  proxy:
+    environment:
+      SCANNER_IPV6_SITE: "${SCANNER_IPV6_SITE:-}"

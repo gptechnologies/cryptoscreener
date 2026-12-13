@@ -19,7 +19,7 @@ def browser_checks(health, now):
     if 'solana' in health.get('watched_chains', ['solana']):
         trending = health.get('trending_discovery') or {}
         checks['Solana Trending 24H'] = (
-            trending.get('state') in ('healthy', 'empty')
+            trending.get('state') in ('healthy', 'empty') and not trending.get('intake_error')
             and 0 <= now - (trending.get('last_successful_read') or 0) <= 180000
         )
     return checks
@@ -39,9 +39,10 @@ def check(base):
     now = time.time() * 1000
     recent = lambda key, age: bool(health.get(key) and 0 <= now - health[key] <= age * 1000)
     native = health.get('discovery_source') == 'helius'
+    jupiter = health.get('discovery_source') == 'jupiter'
+    label = 'Jupiter and DEX Screener API feeds' if jupiter else 'Helius creation feed connected' if native else 'browser connected'
     checks = {
-        'Helius creation feed connected' if native else 'browser connected':
-            health.get('providers', {}).get('live') is True if native else health.get('browser_connected') is True,
+        label: health.get('providers', {}).get('live') is True if native or jupiter else health.get('browser_connected') is True,
         'discovery refreshing': health.get('discovery_status') == 'LIVE' and recent('last_successful_scan', max(45, health.get('discovery_interval_seconds', 5)*3)),
     }
     if native:
@@ -54,6 +55,8 @@ def check(base):
             recent('last_market_success', health.get('market_stale_after_seconds', 180))
             and 'market_stale' not in health.get('errors', {}))
     checks['RVOL disabled'] = health.get('rvol_enabled') is False
+    if jupiter:
+        checks['discovery intake'] = not any(k in health.get('errors', {}) for k in ('intake', 'candle_limit', 'candle_budget'))
     if health.get('candidate_count', 0):
         checks['recent qualification candle data'] = recent('last_chart_success', 600)
     if all(checks.values()):

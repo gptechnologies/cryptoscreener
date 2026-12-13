@@ -2,6 +2,20 @@
 
 Use one Ubuntu 22.04, 24.04 or 26.04 VPS. The VPS runs Chromium, FastAPI and Caddy. The site requires a password. Its database, browser profile and certificates live in Docker volumes on the server. A fresh server starts with Solana selected and its own empty history. You can close the website, disconnect SSH and turn off the Mac.
 
+## Solana without the browser
+
+If the verification checkbox keeps returning, run this from the Mac in a new Terminal window. Substitute the VPS addresses and login.
+
+```bash
+bash scripts/deploy-ovh.sh VPS_IPV4 ubuntu VPS_IPV6 --api
+```
+
+For IPv4 SSH use `bash scripts/deploy-ovh.sh VPS_IPV4 ubuntu "" --api`. The deployment backs up the database and retains the website login and allowlist. It replaces the VPS browser with API calls and leaves the Mac scanner alone. You can close the old viewer. The server continues scanning with the Terminal closed. Keep the new Terminal open to reach [the private scanner](http://127.0.0.1:18001) while checking HTTPS. With IPv6, the script adds a second password-protected sslip.io hostname for IPv6 networks. Check the printed address and login before relying on it. Both addresses use the same access policy and require inbound web traffic and successful certificate issuance.
+
+The API mode uses [Jupiter](https://developers.jup.ag/docs/tokens) recent and top-traded Solana tokens every 20 seconds, rechecks a rolling in-memory list as volume builds, and uses Jupiter Trending 24H every minute. It checks [DEX Screener](https://docs.dexscreener.com/api/reference) pool ages, volume and liquidity for filtered views, and limits trending pools to 24 hours old. The rankings differ from the browser. Sampling, indexing delays, API limits and restarting the pending list can miss pools. Existing saved observations and candle checks stay in SQLite. Public GeckoTerminal candle requests are capped at five per minute in API mode. An optional `JUPITER_API_KEY` goes in the server's `backend/.env`. The client uses the keyless rate even with a key.
+
+Use `--api` on each release update. To return to browser discovery, redeploy using `--view` instead. The IPv6 alias is specific to the API overlay. Direct Docker restarts keep the selected mode.
+
 ## Install or update from the Mac
 
 Confirm the VPS is running in OVH and copy its current public IPv4. Replace `VPS_IPV4` below. SSH uses the `ubuntu` account by default. For another account, append the login name after the IP. The account needs sudo. If OVH issued a temporary password, sign in once using `ssh ubuntu@VPS_IPV4`, change the password and exit.

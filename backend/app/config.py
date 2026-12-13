@@ -34,6 +34,7 @@ def _audit_thresholds(name, default):
 @dataclass(frozen=True)
 class Settings:
     scanner_source: str = os.getenv("SCANNER_SOURCE", "browser")
+    jupiter_api_key: str = field(default=os.getenv('JUPITER_API_KEY', '').strip(), repr=False)
     helius_daily_credits: int = int(_number("HELIUS_DAILY_CREDITS", 20000))
     helius_monthly_credits: int = int(_number("HELIUS_MONTHLY_CREDITS", 600000))
     helius_credit_reserve: int = int(_number("HELIUS_CREDIT_RESERVE", 100))
@@ -107,11 +108,15 @@ class Settings:
         # Upgrade saved discovery URLs from before the liquidity floor existed.
         if 'minLiq' not in parse_qs(urlsplit(self.discovery_url).query, keep_blank_values=True):
             object.__setattr__(self, 'discovery_url', self.discovery_url + '&minLiq=5000')
-        if self.scanner_source not in ("browser", "helius"):
-            raise ValueError("SCANNER_SOURCE must be browser or helius")
+        if self.scanner_source not in ("browser", "helius", "jupiter"):
+            raise ValueError("SCANNER_SOURCE must be browser, helius or jupiter")
         if self.streaming_enabled:
             raise ValueError("Disable STREAMING_ENABLED: legacy comparison streaming bypasses the discovery budget")
-        if self.scanner_source == 'browser':
+        if self.scanner_source == 'jupiter':
+            if self.chain != 'solana':
+                raise ValueError('Jupiter discovery supports CHAIN=solana only')
+            object.__setattr__(self, 'discovery_interval', max(20, self.discovery_interval))
+        if self.scanner_source != 'helius':
             self.validate_discovery_url('combined', self.discovery_url)
             for view, url in self.discovery_views.items():
                 self.validate_discovery_url(view, url)

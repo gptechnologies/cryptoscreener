@@ -52,6 +52,8 @@ class CandleProvider:
         else:
             self.candle_source = 'GeckoTerminal'
             self.configured_rpm = settings.gecko_requests_per_minute
+            if settings.scanner_source == 'jupiter':
+                self.configured_rpm = min(5, self.configured_rpm)
             base_url = 'https://api.geckoterminal.com/api/v2'
             headers = {}
         self.client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=15)

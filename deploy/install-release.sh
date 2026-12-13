@@ -16,4 +16,4 @@ sudo bash deploy/backup-ubuntu.sh "$project" "$HOME/chainideas-backups"
 mkdir -p "$project"
 sudo tar -xzf output/chainideas-vps.tar.gz --no-same-owner --strip-components=1 -C "$project"
 cd "$project"
-sudo bash deploy/setup-ubuntu.sh "$server_ip" "" --interactive-browser
+sudo bash deploy/setup-ubuntu.sh "$server_ip" "" "${2:---interactive-browser}" "${3:-}"

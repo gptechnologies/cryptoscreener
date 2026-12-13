@@ -112,7 +112,7 @@ def create_app(config=settings):
                        include_watchlist: bool = False):
         result = {"candidates": app.state.db.candidates(candidate_limit) if include_candidates else [],
                   "qualified": qualified_rows(compact=True), "health": await health()}
-        if config.scanner_source == 'browser':
+        if config.scanner_source != 'helius':
             result['pending_sightings'] = app.state.db.pending_screener_sightings(
                 max(30_000, int(config.discovery_interval * 3000)))
         if include_watchlist:

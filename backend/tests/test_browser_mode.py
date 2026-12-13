@@ -32,3 +32,16 @@ def test_mode_handles_new_and_quoted_compose_environment(tmp_path):
     assert mode.is_interactive(tmp_path)
     mode.configure(tmp_path, False)
     assert not mode.is_interactive(tmp_path)
+
+
+def test_jupiter_overlay_with_optional_ipv6_and_rollback(tmp_path):
+    path = tmp_path / '.env'
+    path.write_text('KEEP=yes\n')
+    mode.configure(tmp_path, False, api=True, ipv6='2606:4700:4700::1111')
+    saved = path.read_text()
+    assert mode.mode(tmp_path) == 'api'
+    assert 'SCANNER_IPV6_SITE=2606-4700-4700--1111.sslip.io' in saved
+    mode.configure(tmp_path, False, api=True, ipv6='2606:4700:4700::1111')
+    assert path.read_text() == saved
+    mode.configure(tmp_path, True)
+    assert path.read_text() == 'KEEP=yes\nCOMPOSE_FILE=' + mode.INTERACTIVE + '\n'

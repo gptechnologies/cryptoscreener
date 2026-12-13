@@ -170,6 +170,14 @@ class PublicApi:
         data, cache_seconds = await self._get(path, with_cache=True)
         return PairQuotes((p for p in data.get("pairs") or [] if p.get('chainId') == chain), cache_seconds)
 
+    async def solana_tokens(self, mints):
+        if not 1 <= len(mints) <= 30 or any(not valid_pool('solana', mint) for mint in mints):
+            raise ValueError('Expected 1 to 30 Solana mints')
+        data = await self._get('/tokens/v1/solana/' + ','.join(mints))
+        if not isinstance(data, list) or not all(isinstance(pool, dict) for pool in data):
+            raise ValueError('Invalid DEX Screener token response')
+        return data
+
     async def search_pair(self, discovery_key: str, *, url_identifier: bool = False, chain: str = 'solana') -> Optional[dict]:
         data = await self._get("/latest/dex/search", {"q": discovery_key})
         matches = [item for item in data.get('pairs') or []

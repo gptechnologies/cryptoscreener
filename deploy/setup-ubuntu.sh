@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sudo bash deploy/setup-ubuntu.sh SERVER_IPV4 [ALLOWED_CLIENT_IPV4] [--interactive-browser|--headless-browser]
+# sudo bash deploy/setup-ubuntu.sh SERVER_IPV4 [ALLOWED_CLIENT_IPV4] [--interactive-browser|--headless-browser|--api]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $EUID -eq 0 ]] || { echo 'Run this script with sudo.' >&2; exit 1; }
@@ -17,7 +17,7 @@ if [[ -n "${2:-}" ]]; then
 fi
 browser_mode="${3:-}"
 case "$browser_mode" in
-  ''|--interactive-browser|--headless-browser) ;;
+  ''|--interactive-browser|--headless-browser|--api) ;;
   *) echo 'Unknown browser option. Use --interactive-browser or --headless-browser.' >&2; exit 1 ;;
 esac
 umask 077
@@ -48,7 +48,11 @@ if [[ ! -f backend/.env ]]; then
 fi
 # Python reads the secret directly from the terminal; it never enters command
 # arguments, shell tracing, the archive, or deployment output.
-python3 deploy/configure.py
+if [[ "$browser_mode" == --api ]]; then
+  python3 deploy/configure.py --source jupiter
+else
+  python3 deploy/configure.py
+fi
 if [[ ! -f deploy/.env ]]; then
   echo 'Choose the scanner website password (at least 12 characters).'
   read -r -s -p 'Password: ' scanner_password </dev/tty
@@ -67,7 +71,9 @@ chmod 600 backend/.env deploy/.env
 if [[ -n "$allowed_client" ]]; then
   python3 deploy/access.py "$allowed_client"
 fi
-if [[ "$browser_mode" == --interactive-browser ]]; then
+if [[ "$browser_mode" == --api ]]; then
+  python3 deploy/browser-mode.py api --ipv6 "${4:-}"
+elif [[ "$browser_mode" == --interactive-browser ]]; then
   python3 deploy/browser-mode.py interactive
 elif [[ "$browser_mode" == --headless-browser ]]; then
   python3 deploy/browser-mode.py headless
@@ -94,7 +100,15 @@ if [[ $(python3 deploy/browser-mode.py status) == interactive ]]; then
   echo 'http://127.0.0.1:16080/vnc.html?autoconnect=1&resize=scale'
   curl -fsS --max-time 10 http://127.0.0.1:6080/vnc.html -o /dev/null
 fi
-echo 'Checking the browser tabs and live data...'
+if [[ "$browser_mode" == --api ]]; then
+  extra_site=$(sed -n 's/^SCANNER_IPV6_SITE=//p' .env)
+  if [[ -n "$extra_site" ]]; then
+    echo "IPv6 scanner address: https://$extra_site (username: $scanner_user)"
+  fi
+  echo 'Checking Jupiter Solana discovery, DEX Screener pools and live data...'
+else
+  echo 'Checking the browser tabs and live data...'
+fi
 if ! python3 deploy/verify.py --wait 300; then
   echo 'Deployment is running, but live data is NOT verified.' >&2
   echo 'Check the discovery views, browser access and candle-provider warnings.' >&2

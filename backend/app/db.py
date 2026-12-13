@@ -746,8 +746,8 @@ class Database:
             for row in rows:
                 index = ('1m','5m','1h').index(row['stage'])
                 metadata_ready = row['identity_verified'] and row['dex_id'] and row['token_address'] and row['quote_address'] and row['pair_created_at']
-                quote_ready = settings.scanner_source == 'browser' or not settings.discovery_quote_mints or row['quote_address'] in settings.discovery_quote_mints
-                activity_ready = settings.scanner_source == 'browser' or (row['market_at'] and row['market_at'] >= timestamp - 180000
+                quote_ready = settings.scanner_source != 'helius' or not settings.discovery_quote_mints or row['quote_address'] in settings.discovery_quote_mints
+                activity_ready = settings.scanner_source != 'helius' or (row['market_at'] and row['market_at'] >= timestamp - 180000
                          and row['volume_h24'] is not None
                          and row['volume_h24'] >= settings.thresholds[index] * settings.admission_volume_fraction
                          and (not settings.admission_min_liquidity or (row['liquidity_usd'] or 0) >= settings.admission_min_liquidity)

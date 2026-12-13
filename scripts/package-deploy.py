@@ -12,7 +12,7 @@ paths = ['Dockerfile', '.dockerignore', 'compose.yaml', 'README.md',
          'frontend/vite.config.js', 'frontend/src', 'frontend/public',
          'deploy/Caddyfile', 'deploy/.env.example', 'deploy/setup-ubuntu.sh',
          'deploy/configure.py', 'deploy/verify.py', 'deploy/backup-ubuntu.sh', 'deploy/access.py', 'deploy/diagnose.sh',
-         'deploy/browser-mode.py', 'deploy/start-interactive.sh', 'deploy/compose.interactive.yaml']
+         'deploy/browser-mode.py', 'deploy/start-interactive.sh', 'deploy/compose.interactive.yaml', 'deploy/compose.api.yaml']
 paths.append('deploy/OVH_DEPLOY.md')
 paths.append('deploy/INTERACTIVE_BROWSER.md')
 

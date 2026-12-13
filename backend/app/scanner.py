@@ -16,6 +16,7 @@ from .dexscreener import TRENDING_INTERVAL, BrowserSource, PublicApi, FirstCandl
 from .discovery_history import nonnegative_number
 from .market_scheduler import due_batches, refresh_intervals
 from .providers.solana import SolanaSource
+from .providers.jupiter import JupiterSource
 from .providers.candles import CandleProvider
 from .providers.budget import Deferred
 from .watchlist_analytics import WatchlistAnalytics
@@ -68,7 +69,12 @@ class Scanner:
         self.quote_last_sent = {}
         self.quote_tasks = set()
         self.native = settings.scanner_source == "helius"
-        self.browser = SolanaSource(settings, db) if self.native else BrowserSource(settings)
+        self.jupiter = settings.scanner_source == 'jupiter'
+        if self.jupiter:
+            self.db.set_watched_chains(self.db.watched_chains & {'solana'}, persist=False)
+            self.browser = JupiterSource(settings, self.api)
+        else:
+            self.browser = SolanaSource(settings, db) if self.native else BrowserSource(settings)
         if not self.native:
             self.browser.set_watched_chains(self.db.watched_chains)
         self.discovery_wake = asyncio.Event()
@@ -99,14 +105,16 @@ class Scanner:
         known = {row[0] for row in self.db.conn.execute('SELECT DISTINCT chain FROM pairs')}
         known.update(self.db.watched_chains)
         options = [{'id': chain, 'name': common.get(chain, chain.replace('-', ' ').title()),
-                    'available': not self.native or chain == 'solana'}
+                    'available': not (self.native or self.jupiter) or chain == 'solana'}
                    for chain in dict.fromkeys([*common, *sorted(known)])]
         return {'watched_chains': sorted(self.db.watched_chains), 'available_chains': options,
-                'discovery_url': self.settings.discovery_url if self.native else self.browser.views['5m']['url']}
+                'discovery_url': None if self.jupiter else self.settings.discovery_url if self.native else self.browser.views['5m']['url']}
 
     def set_watched_chains(self, chains):
         if any(not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', chain) for chain in chains):
             raise ValueError('Invalid chain identifier')
+        if self.jupiter and any(chain != 'solana' for chain in chains):
+            raise ValueError('Jupiter discovery supports Solana only')
         if self.native and any(chain != 'solana' for chain in chains):
             raise ValueError('The Helius discovery source supports Solana only')
         self.db.set_watched_chains(chains)
@@ -192,7 +200,7 @@ class Scanner:
                     await self.wait_for_discovery(self.settings.discovery_interval)
                     continue
                 if not self.browser.is_connected():
-                    if not self.native:
+                    if not self.native and not self.jupiter:
                         await self.browser.close()
                     await self.browser.start()
                     if not self.native:
@@ -766,8 +774,8 @@ class Scanner:
             "status": status,
             **self.chain_settings(),
             "discovery_status": "LIVE" if live else "STALE",
-            "browser_connected": browser_connected,
-            "browser_mode": "not-required" if self.native else ("attached" if self.settings.browser_cdp_url else "managed"),
+            "browser_connected": browser_connected and not self.jupiter,
+            "browser_mode": "not-required" if self.native or self.jupiter else ("attached" if self.settings.browser_cdp_url else "managed"),
             "last_discovery_at": self.last_pair_seen,
             "candidate_count": counts["active_candidates"],
             "screening_count": counts['screening_candidates'],
@@ -776,7 +784,7 @@ class Scanner:
             "qualified_count": counts.get("QUALIFIED", 0),
             "screener_count": screener_count,
             "rvol_enabled": False,
-            "discovery_source": "helius" if self.native else "browser",
+            "discovery_source": self.settings.scanner_source,
             "last_successful_scan": self.last_successful_scan,
             "last_pair_seen": self.last_pair_seen,
             "last_chart_success": self.last_chart_success,

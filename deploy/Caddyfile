@@ -1,4 +1,4 @@
-{$SCANNER_DOMAIN} {
+{$SCANNER_DOMAIN} {$SCANNER_IPV6_SITE} {
     @allowed remote_ip {$SCANNER_ALLOWED_IPS:0.0.0.0/0 ::/0}
     handle @allowed {
         basic_auth {

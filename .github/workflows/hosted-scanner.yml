@@ -28,7 +28,7 @@ jobs:
       - name: Check indexed scheduling with an existing pool history
         run: |
           docker compose run --rm --no-deps -T -v "$PWD/backend/tests:/app/tests:ro" scanner \
-            python -m pytest -q -p no:cacheprovider tests/test_dynamic_market.py
+            python -m pytest -q -p no:cacheprovider tests/test_dynamic_market.py tests/test_jupiter.py
       - name: Check HTTPS, login, API and browser recovery after a forced restart
         run: |
           for phase in first restart; do
@@ -53,6 +53,18 @@ jobs:
           else:
               raise SystemExit('Browser did not start all three tabs')
           PY
+          done
+      - name: Verify API deployment and password protection on both hostnames
+        run: |
+          python3 deploy/configure.py --source jupiter
+          python3 deploy/browser-mode.py api
+          echo 'SCANNER_IPV6_SITE=api.localhost' >> .env
+          echo 'services: {scanner: {extra_hosts: ["api.jup.ag:127.0.0.1"]}}' > smoke.yaml
+          sed -i '/^COMPOSE_FILE=/s/$/:smoke.yaml/' .env
+          docker compose --profile public up -d --wait --wait-timeout 120
+          for site in localhost api.localhost; do
+            test "$(curl -ksS --retry 6 --retry-all-errors --resolve "$site:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$site/api/snapshot")" = 401
+            curl -kfSs --resolve "$site:443:127.0.0.1" -u scanner:smoke-test-only "https://$site/health" | python3 -c 'import json,sys; h=json.load(sys.stdin); assert h["discovery_source"] == "jupiter" and not h["browser_connected"] and h["discovery_status"] == "STALE"'
           done
       - if: failure()
         run: docker compose --profile public logs --tail=100
