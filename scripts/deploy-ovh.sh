@@ -12,6 +12,15 @@ if [[ -n "${3:-}" ]]; then
   # Connect to the same VPS over IPv6, verifying its existing IPv4 host key.
   ssh_options+=(-6 -o "HostKeyAlias=$server_ip" -o StrictHostKeyChecking=yes)
 fi
+if [[ "${4:-}" == --diagnose ]]; then
+  # Run the local diagnostic on the existing deployment, even with older releases.
+  mkdir -p output
+  umask 077
+  diagnostic=$(printf '%q' "$(cat deploy/diagnose.sh)")
+  ssh -t "${ssh_options[@]}" "$login@$ssh_host" "cd ~/chainideas && sudo bash -c $diagnostic" \
+    | tee output/ovh-diagnostics.log
+  exit 0
+fi
 revision=$(git rev-parse --verify HEAD)
 archive="https://codeload.github.com/gptechnologies/cryptoscreener/tar.gz/$revision"
 echo "Deploying $revision to $login@$ssh_host"

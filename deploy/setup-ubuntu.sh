@@ -79,7 +79,10 @@ if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
   ufw allow 443/tcp
 fi
 docker compose --profile public config --quiet
-docker compose --profile public up -d --build --wait --wait-timeout 180
+if ! docker compose --profile public up -d --build --wait --wait-timeout 180; then
+  bash deploy/diagnose.sh >&2
+  exit 1
+fi
 docker compose --profile public exec -T proxy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 scanner_domain=$(sed -n 's/^SCANNER_DOMAIN=//p' deploy/.env | tr -d "\"'")
 scanner_user=$(sed -n 's/^SCANNER_USERNAME=//p' deploy/.env | tr -d "\"'")
