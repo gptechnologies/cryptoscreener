@@ -20,6 +20,14 @@ The installer checks the two filtered tabs, Solana Trending 24H when enabled, th
 
 ## If SSH or the site times out
 
+If IPv4 SSH times out and the VPS already has a trusted IPv4 SSH host key on your Mac, use the server's IPv6 address for SSH. Keep its IPv4 address as the first argument for the public URL.
+
+```bash
+bash scripts/deploy-ovh.sh VPS_IPV4 ubuntu VPS_IPV6
+```
+
+This verifies the server against the saved IPv4 host key. If HTTPS is unreachable, the script also prints a private SSH tunnel command for the scanner and desktop. While the tunnel is open, the VPS scanner is available on your Mac at `http://127.0.0.1:18000`. Closing it ends local access while discovery continues on the VPS.
+
 In the OVH control panel check the VPS status and IPv4, then the network firewall for that IP. Allow inbound TCP 22 from your current public IP for SSH. Allow TCP 80 for certificate validation and 443 from the networks that should reach the website. Keep 8000, 5900, 6080 and 9222 private. If the server firewall also filters SSH, use the OVH KVM console to check `sudo ufw status` and `sudo systemctl status ssh`. Keep the console open until a new SSH login succeeds. [OVH firewall guide](https://support.us.ovhcloud.com/hc/en-us/articles/115001729044-Enabling-and-configuring-the-Edge-Network-Firewall)
 
 If SSH is unavailable, you can also install from the OVH console as the same Ubuntu user. Replace the IP in the last line. These commands install the latest pushed main branch.
