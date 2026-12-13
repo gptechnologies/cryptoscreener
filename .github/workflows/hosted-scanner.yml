@@ -25,6 +25,10 @@ jobs:
           echo 'services: {scanner: {extra_hosts: ["dexscreener.com:127.0.0.1"]}}' > smoke.yaml
           sed -i '/^COMPOSE_FILE=/s/$/:smoke.yaml/' .env
           docker compose --profile public up -d --build --wait --wait-timeout 180
+      - name: Check indexed scheduling with an existing pool history
+        run: |
+          docker compose run --rm --no-deps -T -v "$PWD/backend/tests:/app/tests:ro" scanner \
+            python -m pytest -q -p no:cacheprovider tests/test_dynamic_market.py
       - name: Check HTTPS, login, API and browser recovery after a forced restart
         run: |
           for phase in first restart; do

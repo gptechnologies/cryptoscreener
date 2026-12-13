@@ -44,6 +44,14 @@ VISIBLE_SCREENER = visible_screener()
 ACTIVE_WATCHLIST = """EXISTS (SELECT 1 FROM watchlist w WHERE w.chain=pairs.chain
     AND w.pair_address=pairs.pair_address AND w.removed_at IS NULL)"""
 MARKET_MEMBERSHIP = f'(({VISIBLE_SCREENER}) OR {ACTIVE_WATCHLIST})'
+# Start the two sides of the union from their respective active sets. Checking
+# Watchlist membership for every historical pool blocks the HTTP event loop.
+MARKET_PAIR_IDS = f"""SELECT id FROM pairs INDEXED BY idx_pairs_visible WHERE {VISIBLE_SCREENER}
+    UNION SELECT p.id FROM watchlist w CROSS JOIN pairs p
+    WHERE w.removed_at IS NULL AND p.chain=w.chain AND p.pair_address=w.pair_address"""
+MARKET_ELIGIBLE = f"""({SCREENER_MEMBERSHIP} OR status IN (
+    'WATCHING_1M', 'WATCHING_5M', 'WATCHING_1H', 'NEW', 'ERROR', 'SCREENING'))
+    AND staging_removed_at IS NULL"""
 WATCHLIST_PAIR_JOIN = """LEFT JOIN pairs p ON p.chain=w.chain AND p.pair_address=w.pair_address
     AND p.identity_verified=1"""
 WATCHLIST_QUOTE_WORK = 'w.removed_at IS NULL AND p.id IS NULL'
@@ -280,6 +288,13 @@ class Database:
                     (json.dumps(summarize_audit('complete', json.loads(row['result_json']))), row['pair_id'])
                     for row in saved
                 ))
+        # Older installations acquire the columns used by these indexes above.
+        self.conn.executescript(f"""
+            CREATE INDEX IF NOT EXISTS idx_pairs_visible ON pairs(chain, id) WHERE {VISIBLE_SCREENER};
+            CREATE INDEX IF NOT EXISTS idx_pairs_eligible ON pairs(chain, next_market_refresh_at) WHERE {MARKET_ELIGIBLE};
+            CREATE INDEX IF NOT EXISTS idx_pairs_counts ON pairs(chain, status);
+            CREATE INDEX IF NOT EXISTS idx_pairs_unresolved ON pairs(identity_verified) WHERE identity_verified=0;
+        """)
         self.watched_chains = None
         self.conn.execute('CREATE TEMP TABLE watched_chains (chain TEXT PRIMARY KEY)')
         self.history = DiscoveryHistory(self.conn)
@@ -564,7 +579,7 @@ class Database:
     def expired_staging_rows(self):
         return self.conn.execute(f"""SELECT p.id, p.status, p.pair_created_at, p.staging_review_until,
             p.market_unavailable_since, m.updated_at AS quote_at, m.volume_h24
-            FROM pairs p LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
+            FROM pairs p INDEXED BY idx_pairs_visible LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
             WHERE {visible_screener('p')} AND p.pinned_at IS NULL AND p.pair_created_at>0
             AND p.pair_created_at <= ?""" + self.watch_clause('p.chain'),
             (now_ms() - STAGING_AGE_MS,)).fetchall()
@@ -990,9 +1005,8 @@ class Database:
 
     def due_market(self, limit: int = 60, include_unresolved: bool = False, lane: str = 'all'):
         rows = self.conn.execute(
-            f"""SELECT * FROM pairs WHERE ({SCREENER_MEMBERSHIP} OR status IN (
-            'WATCHING_1M', 'WATCHING_5M', 'WATCHING_1H', 'NEW', 'ERROR', 'SCREENING')) AND (dex_id IS NOT NULL OR ?)
-            AND staging_removed_at IS NULL AND (?='all' OR (?='qualified' AND {SCREENER_MEMBERSHIP}) OR (?='candidate' AND NOT {MARKET_MEMBERSHIP}))
+            f"""SELECT * FROM pairs INDEXED BY idx_pairs_eligible WHERE {MARKET_ELIGIBLE} AND (dex_id IS NOT NULL OR ?)
+            AND (?='all' OR (?='qualified' AND {SCREENER_MEMBERSHIP}) OR (?='candidate' AND NOT {MARKET_MEMBERSHIP}))
             AND (next_market_refresh_at IS NULL OR next_market_refresh_at <= ?)""" + self.watch_clause() + f"""
             ORDER BY CASE WHEN {SCREENER_MEMBERSHIP} THEN 0 ELSE 1 END,
             COALESCE(next_market_refresh_at,0), id LIMIT ?""", (include_unresolved, lane, lane, lane, now_ms(), limit)
@@ -1003,7 +1017,7 @@ class Database:
         return [dict(row) for row in self.conn.execute(f"""SELECT id, chain, pair_address, discovery_key, identity_verified,
             first_seen_at, market_unavailable_since, next_market_refresh_at,
             {ACTIVE_WATCHLIST} AS watchlist_priority FROM pairs
-            WHERE {MARKET_MEMBERSHIP}""" + self.watch_clause() + ' ORDER BY chain, id')]
+            WHERE id IN ({MARKET_PAIR_IDS})""" + self.watch_clause() + ' ORDER BY chain, id')]
 
     def market_row_active(self, pair_id):
         return self.conn.execute(f'SELECT 1 FROM pairs WHERE id=? AND {MARKET_MEMBERSHIP}',
@@ -1055,7 +1069,7 @@ class Database:
         next_refresh = now_ms() + int(refresh * 1000)
         with self.transaction():
             self.conn.execute(f"""UPDATE pairs SET next_market_refresh_at=?
-                WHERE {MARKET_MEMBERSHIP}
+                WHERE id IN ({MARKET_PAIR_IDS})
                 AND market_unavailable_since IS NULL AND next_market_refresh_at>?""",
                 (next_refresh, next_refresh))
             self.conn.execute("""UPDATE watchlist SET next_market_refresh_at=?
@@ -1200,7 +1214,7 @@ class Database:
             rh.last_checked_at AS rvol_1h_updated_at,
             r1.chart_json, a.revision AS liquidity_audit_revision,
             a.status AS liquidity_audit_status, a.indicators_json, t.first_trending_at, t.last_trending_at
-            FROM pairs p LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
+            FROM pairs p INDEXED BY idx_pairs_visible LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
             LEFT JOIN qualified_rvol r1 ON r1.pair_id=p.id AND r1.timeframe='1m'
             LEFT JOIN qualified_rvol r5 ON r5.pair_id=p.id AND r5.timeframe='5m'
             LEFT JOIN qualified_rvol rh ON rh.pair_id=p.id AND rh.timeframe='1h'

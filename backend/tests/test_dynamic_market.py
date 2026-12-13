@@ -25,6 +25,27 @@ def admit(db, quote):
     return db.resolve_observation(db.due_observations()[0], quote)
 
 
+def test_inactive_history_does_not_expand_market_or_staging_scans():
+    db = Database()
+    try:
+        db.set_watched_chains(['solana'])
+        pair_id = admit(db, market(1_000_000))
+        with db.transaction():
+            db.conn.executemany("""INSERT INTO pairs
+                (id, chain, discovery_key, pair_address, dexscreener_url, first_seen_at,
+                 next_check_at, created_at, updated_at, status)
+                VALUES (?, 'solana', ?, ?, '', 1, 1, 1, 1, 'UNVERIFIED')""",
+                ((i, str(i), str(i)) for i in range(10, 10010)))
+        # Abort a full history scan regardless of the machine's clock speed.
+        db.conn.set_progress_handler(lambda: 1, 10000)
+        assert [row['id'] for row in db.screener_market_rows()] == [pair_id]
+        assert db.due_market(include_unresolved=True, lane='candidate') == []
+        assert [row['id'] for row in db.expired_staging_rows()] == [pair_id]
+        assert [row['id'] for row in db.qualified(compact=True)] == [pair_id]
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize('liquidity', [20_000, 19_999, None])
 def test_24h_volume_promotes_at_threshold_without_liquidity_gate(monkeypatch, liquidity):
     monkeypatch.setattr('app.db.now_ms', lambda: NOW)

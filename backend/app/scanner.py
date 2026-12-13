@@ -3,12 +3,13 @@ from contextlib import suppress
 import logging
 import math
 from collections import defaultdict
+from time import monotonic
 import re
 
 from .audit_valuation import dexscreener_quote
 from .config import Settings, MIN_LIQUIDITY_USD
 from .db import (
-    MARKET_BATCH_SIZE, SCREENER_MEMBERSHIP, STAGING_AGE_MS, STAGING_GRACE_MS, MARKET_MEMBERSHIP,
+    MARKET_BATCH_SIZE, SCREENER_MEMBERSHIP, STAGING_AGE_MS, STAGING_GRACE_MS, MARKET_PAIR_IDS,
     TRENDING_24H, INTAKE_AGE_MISMATCH, INTAKE_LOW_LIQUIDITY, Database, now_ms,
 )
 from .dexscreener import TRENDING_INTERVAL, BrowserSource, PublicApi, FirstCandleUnavailable, RateLimiter, valid_pool
@@ -399,11 +400,15 @@ class Scanner:
         while True:
             try:
                 if now_ms() >= next_screen:
+                    started = monotonic()
                     if self.db.screen_candidates(self.settings, self.inflight):
                         self.events.publish('candidate_updated')
                         if not self.native:
                             self.events.publish('qualified_updated')
                     self.expire_staging()
+                    elapsed = monotonic() - started
+                    if elapsed >= 1:
+                        logger.warning("Slow candidate screening and staging cleanup: %.2fs", elapsed)
                     next_screen = now_ms() + 2000
                 # Keep the shared candle queue bounded between candidate checks.
                 if self.candles.request_delay('candidate') > 0:
@@ -677,9 +682,9 @@ class Scanner:
             pending = [request for request in group if self.current_market_row(request, lane)]
             self.db.defer_market([row['id'] for row in pending if not row.get('watchlist_only')], 15)
             self.db.defer_watchlist_market([row['id'] for row in pending if row.get('watchlist_only')], 15)
-            self.last_error = f"Market API: {exc}"
+            self.last_error = f"Market API: {type(exc).__name__}" + (f": {exc}" if str(exc) else "")
             self.errors['market'] = self.last_error
-            logger.warning("MARKET_DATA_ERROR error=%s", exc)
+            logger.warning("MARKET_DATA_ERROR lane=%s count=%s error=%s", lane, len(group), self.last_error)
             self.events.publish("health")
         finally:
             if lane == 'qualified':
@@ -690,7 +695,11 @@ class Scanner:
             try:
                 if lane == 'qualified':
                     self.market_wake.clear()
+                    started = monotonic()
                     groups, refresh = self.qualified_market_groups()
+                    elapsed = monotonic() - started
+                    if elapsed >= 1:
+                        logger.warning("Slow market scheduling: %.2fs for %d due batches", elapsed, len(groups))
                     if groups and len(self.quote_tasks) < 8:
                         group = groups[0]
                         self.quote_inflight.update((row['chain'], row['pair_address']) for row in group)
@@ -737,7 +746,7 @@ class Scanner:
         market_stale_after_seconds = max(30, market_refresh * 3)
         market_stale = self.db.conn.execute(
             f"""SELECT COUNT(*) FROM pairs p LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
-            WHERE p.id IN (SELECT id FROM pairs WHERE {MARKET_MEMBERSHIP}) AND p.market_unavailable_since IS NULL
+            WHERE p.id IN ({MARKET_PAIR_IDS}) AND p.market_unavailable_since IS NULL
             AND (m.updated_at IS NULL OR m.updated_at < ?)""" + self.db.watch_clause('p.chain'), (now - int(market_stale_after_seconds * 1000),)
         ).fetchone()[0]
         if market_stale:
@@ -750,8 +759,8 @@ class Scanner:
             status = "starting"
         screener_count, market_unavailable_count = self.db.conn.execute(
             f"SELECT COUNT(CASE WHEN exceptional_volume_at IS NULL AND staging_removed_at IS NULL THEN 1 END), "
-            f"COUNT(CASE WHEN {MARKET_MEMBERSHIP} THEN market_unavailable_since END)"
-            f" FROM pairs WHERE {SCREENER_MEMBERSHIP}"
+            f"COUNT(market_unavailable_since)"
+            f" FROM pairs WHERE id IN ({MARKET_PAIR_IDS}) AND {SCREENER_MEMBERSHIP}"
             + self.db.watch_clause()).fetchone()
         result = {
             "status": status,

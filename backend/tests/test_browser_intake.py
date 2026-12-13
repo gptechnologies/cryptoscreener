@@ -212,6 +212,7 @@ def test_legacy_migration_preserves_evidence_and_ignored_aliases(tmp_path):
     with db.conn:
         db.conn.execute('UPDATE pairs SET discovery_key=lower(pair_address)')
         db.conn.execute('INSERT INTO ignored_pairs VALUES (?,?,?,0)',('solana',('Z'*32).lower(),now_ms()))
+        db.conn.execute('DROP INDEX idx_pairs_unresolved')
         db.conn.execute('ALTER TABLE pairs DROP COLUMN identity_verified')
         db.conn.execute('ALTER TABLE ignored_pairs DROP COLUMN legacy_casefold')
     db.close()
