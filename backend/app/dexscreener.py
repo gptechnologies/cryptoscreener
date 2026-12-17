@@ -17,6 +17,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_p
 from .db import TRENDING_24H, now_ms
 from .config import Settings
 from .browser_runtime import ensure_local_chrome
+from .providers.quote_budget import PoolCache, QuoteBudget
 
 
 logger = logging.getLogger(__name__)
@@ -114,6 +115,8 @@ class PublicApi:
         # Leave headroom beneath the documented 300 requests/minute ceiling.
         self.request_rate = min(settings.api_rate, 4)
         self.limiter = RateLimiter(self.request_rate)
+        self.budget = QuoteBudget() if settings.scanner_source == 'jupiter' else None
+        self.cache = PoolCache() if self.budget else None
         self.other_requests = deque()
         self.blocked_until = 0
         self.client = httpx.AsyncClient(base_url="https://api.dexscreener.com", timeout=12)
@@ -121,24 +124,36 @@ class PublicApi:
     async def close(self):
         await self.client.aclose()
 
-    async def _get(self, path, params=None, *, with_cache=False):
-        await self.limiter.wait()
-        loop = asyncio.get_running_loop()
-        if self.blocked_until > loop.time():
+    def usage(self):
+        return dict(self.budget.usage(), cache_hits=self.cache.hits) if self.budget else {}
+
+    def check_cooldown(self):
+        if self.blocked_until > asyncio.get_running_loop().time():
             raise RuntimeError("Dexscreener request cooldown; retrying automatically")
+
+    async def _get(self, path, params=None, *, with_cache=False, lane='metadata'):
+        if self.budget:
+            await self.budget.wait('monitoring' if _monitoring_request.get() else lane,
+                                   self.limiter, self.check_cooldown)
+        else:
+            await self.limiter.wait()
+            self.check_cooldown()
+        loop = asyncio.get_running_loop()
         if not _monitoring_request.get():
             self.prune_other_requests()
             self.other_requests.append(monotonic())
         response = await self.client.get(path, params=params)
         if response.status_code == 429:
+            if self.budget:
+                self.budget.limited += 1
             try:
                 delay = max(60, min(float(response.headers.get('retry-after', 60)), 3600))
             except ValueError:
                 delay = 60
-            self.blocked_until = loop.time() + delay
+            self.blocked_until = max(self.blocked_until, loop.time() + delay)
             raise RuntimeError("Dexscreener rate limit; all quote requests paused")
         if response.status_code >= 500:
-            self.blocked_until = loop.time() + 15
+            self.blocked_until = max(self.blocked_until, loop.time() + 15)
         response.raise_for_status()
         data = response.json()
         return (data, remaining_cache_seconds(response.headers)) if with_cache else data
@@ -149,6 +164,8 @@ class PublicApi:
             self.other_requests.popleft()
 
     def monitoring_rate(self):
+        if self.budget:
+            return min(self.budget.rates['monitoring']/60, self.request_rate * 160/220)
         self.prune_other_requests()
         return max(self.request_rate / 20, self.request_rate - len(self.other_requests) / 10)
 
@@ -168,14 +185,23 @@ class PublicApi:
             raise ValueError('Invalid chain or pool identifier')
         path = f"/latest/dex/pairs/{chain}/{','.join(quote(address, safe='') for address in addresses)}"
         data, cache_seconds = await self._get(path, with_cache=True)
-        return PairQuotes((p for p in data.get("pairs") or [] if p.get('chainId') == chain), cache_seconds)
+        quotes = PairQuotes((p for p in data.get("pairs") or [] if p.get('chainId') == chain), cache_seconds)
+        if self.cache:
+            for pool in quotes:
+                if pool.get('pairAddress') in addresses:
+                    self.cache.remember(pool, valid_pool)
+        return quotes
 
     async def solana_tokens(self, mints):
         if not 1 <= len(mints) <= 30 or any(not valid_pool('solana', mint) for mint in mints):
             raise ValueError('Expected 1 to 30 Solana mints')
-        data = await self._get('/tokens/v1/solana/' + ','.join(mints))
+        data = await self._get('/tokens/v1/solana/' + ','.join(mints), lane='discovery')
         if not isinstance(data, list) or not all(isinstance(pool, dict) for pool in data):
             raise ValueError('Invalid DEX Screener token response')
+        if self.cache:
+            for pool in data:
+                if isinstance(pool.get('baseToken'), dict) and pool['baseToken'].get('address') in mints:
+                    self.cache.remember(pool, valid_pool)
         return data
 
     async def search_pair(self, discovery_key: str, *, url_identifier: bool = False, chain: str = 'solana') -> Optional[dict]:

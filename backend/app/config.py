@@ -34,6 +34,7 @@ def _audit_thresholds(name, default):
 @dataclass(frozen=True)
 class Settings:
     scanner_source: str = os.getenv("SCANNER_SOURCE", "browser")
+    pumpportal_migrations: bool = _boolean("PUMPPORTAL_MIGRATIONS")
     jupiter_api_key: str = field(default=os.getenv('JUPITER_API_KEY', '').strip(), repr=False)
     helius_daily_credits: int = int(_number("HELIUS_DAILY_CREDITS", 20000))
     helius_monthly_credits: int = int(_number("HELIUS_MONTHLY_CREDITS", 600000))

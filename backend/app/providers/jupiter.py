@@ -1,16 +1,23 @@
 """Browser-free Solana discovery. Jupiter supplies mints, DEX Screener supplies pool metrics."""
+import asyncio
 from datetime import datetime
 import math
 from time import monotonic
 
 import httpx
 
+from .discovery_queue import DiscoveryQueue
+from .migrations import MigrationFeed
 from ..db import now_ms
 from ..dexscreener import RateLimiter, TRENDING_INTERVAL, valid_pool
 
 DAY = 86_400_000
 BATCH = 30
 VOLUME_KEY = {'5m': 'm5', '1h': 'h1'}
+
+
+class UnmatchedPools(ValueError):
+    """A response arrived but contained no verifiable pool in this batch."""
 
 
 def timestamp_ms(value):
@@ -35,7 +42,7 @@ def new_view(active):
 class JupiterSource:
     dom_rows = rejected_rows = duplicate_rows = 0
 
-    def __init__(self, settings, api):
+    def __init__(self, settings, api, db, wake):
         self.settings, self.api = settings, api
         self.filters = {k: settings.validate_discovery_url(k, url) for k, url in settings.discovery_views.items()}
         headers = {'x-api-key': settings.jupiter_api_key} if settings.jupiter_api_key else {}
@@ -43,13 +50,37 @@ class JupiterSource:
         self.limiter = RateLimiter(.4)
         self.blocked_until = 0
         self.started = False
+        self.wake = wake
+        self.queue = DiscoveryQueue(db, settings.max_screening_candidates)
+        self.migrations = MigrationFeed(self.queue, wake) if settings.pumpportal_migrations else None
+        self.background = False
+        self.workers = set()
         self.set_watched_chains([])
 
     def set_watched_chains(self, chains):
         self.active = 'solana' in chains
         self.views = {key: new_view(self.active) for key in self.filters}
         self.trending = new_view(self.active)
-        self.pending = {}
+        self.seeds = new_view(self.active)
+        self.retry_at = 0
+        self.reset_workers()
+
+    def reset_workers(self):
+        for task in self.workers:
+            task.cancel()
+        if self.background and self.active:
+            self.launch(self.poll_seeds(), 'jupiter-seeds')
+            if self.migrations:
+                self.launch(self.migrations.run(), 'pump-migrations')
+
+    def launch(self, coroutine, name):
+        task = asyncio.create_task(coroutine, name=name)
+        self.workers.add(task)
+        task.add_done_callback(self.workers.discard)
+
+    def start_background(self):
+        self.background = True
+        self.reset_workers()
 
     async def start(self):
         self.started = True
@@ -59,6 +90,9 @@ class JupiterSource:
 
     async def close(self):
         self.started = False
+        self.background = False
+        self.reset_workers()
+        await asyncio.gather(*self.workers, return_exceptions=True)
         await self.client.aclose()
 
     async def tokens(self, feed):
@@ -81,7 +115,8 @@ class JupiterSource:
         for token in data:
             if not isinstance(token, dict) or not valid_pool('solana', token.get('id')):
                 continue
-            created = max(timestamp_ms((token.get('firstPool') or {}).get('createdAt')),
+            first = token.get('firstPool')
+            created = max(timestamp_ms(first.get('createdAt')) if isinstance(first, dict) else 0,
                           timestamp_ms(token.get('graduatedAt')))
             if created:
                 tokens[token['id']] = created
@@ -89,19 +124,21 @@ class JupiterSource:
             raise ValueError('No usable Jupiter pool timestamps')
         return tokens
 
-    async def pools(self, mints):
+    async def pools(self, mints, *, allow_empty=False):
         found = {}
+        received = False
         for offset in range(0, len(mints), BATCH):
             batch = mints[offset:offset+BATCH]
             for pool in await self.api.solana_tokens(batch):
+                received = True
                 addr = pool.get('pairAddress')
                 created = pool.get('pairCreatedAt')
                 if (pool.get('chainId') == 'solana' and valid_pool('solana', addr)
-                        and (pool.get('baseToken') or {}).get('address') in batch
+                        and isinstance(pool.get('baseToken'), dict) and pool['baseToken'].get('address') in batch
                         and number(created) and created > 0):
                     found[addr] = pool
-        if mints and not found:
-            raise ValueError('No matching DEX Screener pools returned')
+        if mints and not found and (received or not allow_empty):
+            raise UnmatchedPools('No matching DEX Screener pools returned')
         return found.values()
 
     @staticmethod
@@ -121,53 +158,110 @@ class JupiterSource:
     def delay(self):
         return max(self.settings.discovery_interval, self.blocked_until - monotonic())
 
+    async def refresh_seeds(self):
+        view = self.seeds
+        seeds = {}
+        error = None
+        for feed in ['recent', *('toptraded/' + window for window in self.filters)]:
+            try:
+                tokens = await self.tokens(feed)
+                if view is not self.seeds:
+                    return
+                if self.background:
+                    self.queue.offer(tokens, now_ms())
+                    self.wake.set()
+                for mint, created in tokens.items():
+                    seeds[mint] = max(created, seeds.get(mint, 0))
+            except Exception as exc:
+                error = exc
+                if self.blocked_until > monotonic():
+                    break
+            if view is not self.seeds:
+                return
+        if view is not self.seeds:
+            return
+        now = now_ms()
+        if not self.background:
+            self.queue.offer(seeds, now)
+        if error:
+            self.failure(view, error)
+        else:
+            self.success(view, len(seeds), now)
+            # An idle schedule is valid after a fresh seed poll. Don't make an
+            # extra DEX call or mask an earlier upstream error to prove liveness.
+            if not self.queue.stats(now)['due']:
+                for window in self.views.values():
+                    if (window['state'] in ('healthy', 'empty')
+                            and now - window['last_successful_read'] >= self.settings.discovery_interval*1000):
+                        self.success(window, 0, now)
+
+    async def poll_seeds(self):
+        while True:
+            started = monotonic()
+            try:
+                await self.refresh_seeds()
+            except Exception as exc:
+                self.failure(self.seeds, exc)
+            self.wake.set()
+            await asyncio.sleep(max(1, self.settings.discovery_interval - (monotonic()-started),
+                                    self.blocked_until - monotonic()))
+
+    def next_delay(self):
+        now = now_ms()
+        due = self.queue.stats(now)['next_at'] or now + 20_000
+        return max(.1, (due-now)/1000, self.retry_at-monotonic(),
+                   self.api.budget.delay('discovery', monotonic()))
+
     async def discover(self, *, wait_for_all=True):
         views = self.views
         if not self.active:
             return []
         try:
-            # Revisit new mints after indexing and as volume builds. Bound work
-            # per pass so discovery cannot monopolize the shared quote limiter.
-            seeds = await self.tokens('recent')
-            for window in views:
-                seeds.update(await self.tokens('toptraded/' + window))
+            if not self.background:
+                await self.refresh_seeds()
+                if self.seeds['state'] == 'error':
+                    raise RuntimeError(self.seeds['last_error'])
+            if views is not self.views or self.retry_at > monotonic():
+                return []
+            if self.background and self.api.budget.delay('discovery', monotonic()) > 0:
+                return []
+            batch = self.queue.batch(now_ms())
+            if not batch:
+                return []
+            try:
+                pools = await self.pools([row['mint'] for row in batch], allow_empty=True)
+            except UnmatchedPools:
+                # A non-indexed batch must not keep every other mint waiting.
+                if views is self.views:
+                    self.queue.finish(batch, now_ms(), set())
+                raise
             if views is not self.views:
                 return []
             now = now_ms()
-            self.pending = {k: v for k, v in self.pending.items() if now - v[0] <= 3_600_000}
-            for mint, created in seeds.items():
-                if 0 <= now - created <= DAY:
-                    previous = self.pending.get(mint)
-                    if not previous or previous[0] < created:
-                        self.pending[mint] = (created, 0)
-            due = sorted((k for k, (_, at) in self.pending.items() if at <= now),
-                         key=lambda k: self.pending[k][1])[:12 * BATCH]
-            if not due:
-                # The recent list can be identical on consecutive reads.
-                due = list(self.pending)[:BATCH]
-            if not due:
-                raise ValueError('No recent Solana mints available')
-            pools = await self.pools(due)
-            if views is not self.views:
-                return []
-            now = now_ms()
-            for mint in due:
-                created, _ = self.pending[mint]
-                self.pending[mint] = (created, now + (30_000 if now - created <= 300_000 else 180_000))
-            rows = []
+            rows, priority = [], set()
             for name, rule in self.filters.items():
                 matches = []
                 for pool in pools:
-                    liquidity = (pool.get('liquidity') or {}).get('usd')
-                    volume = (pool.get('volume') or {}).get(VOLUME_KEY[name])
+                    if not isinstance(pool.get('liquidity'), dict) or not isinstance(pool.get('volume'), dict):
+                        continue
+                    liquidity = pool['liquidity'].get('usd')
+                    volume = pool['volume'].get(VOLUME_KEY[name])
                     if (0 <= now - pool['pairCreatedAt'] <= rule['max_age_ms']
                             and number(liquidity) and liquidity >= rule['minimum_liquidity']
-                            and number(volume) and volume >= rule['minimum_volumes'][name]):
-                        matches.append(dict(self.row(pool), view=name, seen_at=now))
+                            and number(volume)):
+                        threshold = rule['minimum_volumes'][name]
+                        if volume >= threshold:
+                            matches.append(dict(self.row(pool), view=name, seen_at=now))
+                        elif volume >= .8 * threshold:
+                            priority.add(pool['baseToken']['address'])
                 self.success(views[name], len(matches), now)
                 rows.extend(matches)
+            self.queue.finish(batch, now, priority)
             return rows
         except Exception as exc:
+            if views is not self.views:
+                return []
+            self.retry_at = monotonic() + 5
             for view in views.values():
                 self.failure(view, exc)
             return []
@@ -206,9 +300,16 @@ class JupiterSource:
 
     def health(self):
         views = {k: self.snapshot(v, self.settings.discovery_interval) for k, v in self.views.items()}
-        feeds = {**views, 'trending': self.trending_health()}
+        feeds = {**views, 'trending': self.trending_health(),
+                 'jupiter': self.snapshot(self.seeds, self.settings.discovery_interval)}
         warnings = {'view_' + k: v['last_error'] for k, v in feeds.items() if v['last_error']}
-        return dict(live=self.is_connected() and all(v['state'] in ('healthy', 'empty') for v in feeds.values()),
+        migration = dict(self.migrations.status) if self.migrations else dict(state='disabled')
+        if migration['state'] == 'reconnecting':
+            warnings['migrations'] = 'PumpPortal reconnecting. Jupiter discovery runs independently.'
+        return dict(migrations=migration, mint_queue=self.queue.stats(now_ms()),
+                    dex_requests=self.api.usage(), jupiter=feeds['jupiter'],
+                    live=self.is_connected() and all(v['state'] in ('healthy', 'empty') for v in feeds.values()),
                     views=views, warnings=warnings, browser_restarts=0,
-                    coverage='Jupiter recent and top-traded tokens with DEX Screener pool filters. '
+                    coverage=('PumpSwap migration alerts plus ' if self.migrations else '') +
+                             'Jupiter recent and top-traded tokens with DEX Screener pool filters. '
                              'Trending uses Jupiter rankings. Feed limits and indexing can omit pools.')

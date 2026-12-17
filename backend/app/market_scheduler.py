@@ -6,7 +6,7 @@ from math import ceil
 from .db import MARKET_BATCH_SIZE
 
 
-def refresh_intervals(rows, requests_per_second, target):
+def refresh_intervals(rows, requests_per_second, target, *, watch_share=.8):
     # A partial batch consumes a request too. Attribute each chain's batch
     # cost in proportion to the Watchlist and screener pools sharing it.
     priorities = {}
@@ -22,7 +22,7 @@ def refresh_intervals(rows, requests_per_second, target):
         demand[True] += share
         demand[False] += cost - share
     intervals = {}
-    for priority, weight in ((True, .8), (False, .2)):
+    for priority, weight in ((True, watch_share), (False, round(1-watch_share, 8))):
         capacity = max(requests_per_second * weight, requests_per_second - demand[not priority])
         intervals[priority] = max(target, target * demand[priority] / capacity)
     return intervals

@@ -1,6 +1,7 @@
 """Historical candle provider, independent of pool discovery and browser health."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timezone
 import json
 import math
@@ -37,6 +38,8 @@ class CandleProvider:
     def __init__(self, settings, db, *, provider=None):
         self.settings, self.db = settings, db
         self.budget = Budget(db)
+        self.closed_windows = OrderedDict()
+        self.window_hits = 0
         self.provider = provider or ('coingecko' if settings.candle_provider == 'coingecko' else 'gecko')
         self.paid_candles = self.provider == 'coingecko'
         if self.paid_candles:
@@ -203,6 +206,43 @@ class CandleProvider:
         data = await self.get(path, params, lane, 30)
         return self.decode(data)
 
+    @staticmethod
+    def window_key(pair):
+        return (pair.get('chain', 'solana'), pair['pair_address'], pair['token_address'], pair['pair_created_at'])
+
+    def has_closed_bar(self, pair, resolution):
+        return resolution in self.closed_windows.get(self.window_key(pair), {})
+
+    async def load_closed_window(self, pair, minutes):
+        """One UTC-aligned query. Cache only complete closed buckets for this exact pool."""
+        created = pair['pair_created_at']
+        first = created // 60000 * 60000
+        end = (created // (minutes*60000) + 1) * minutes*60000
+        params = {'aggregate': 1, 'limit': minutes, 'currency': 'usd', 'token': pair['token_address'],
+                  'include_empty_intervals': 'true', 'before_timestamp': end // 1000}
+        key = self.window_key(pair)
+        data = await self.get(self.minute_path(pair), params, 'candidate', 30)
+        # If the window is incomplete the next lookup uses the original exact
+        # endpoint, including when that request must wait for the next slot.
+        self.closed_windows[key] = window = {}
+        if len(self.closed_windows) > 1024:
+            self.closed_windows.popitem(last=False)
+        bars = self.decode(data)
+        if any(b.timestamp_ms % 60000 or (b.timestamp_ms < first and b.volume_usd) for b in bars):
+            return
+        bars = [b for b in bars if first <= b.timestamp_ms < end]
+        for size in (1, 5, 60):
+            if size > minutes:
+                break
+            duration = size * 60000
+            start = created // duration * duration
+            group = [b for b in bars if b.timestamp_ms < start+duration]
+            if [b.timestamp_ms for b in group] != list(range(first, start+duration, 60000)):
+                break
+            window[size] = Candle(start, group[0].open_usd, max(b.high_usd for b in group),
+                                  min(b.low_usd for b in group), group[-1].close_usd,
+                                  math.fsum(b.volume_usd for b in group))
+
     async def first_candle(self, pair, resolution):
         created = pair.get('pair_created_at')
         if not created:
@@ -210,6 +250,18 @@ class CandleProvider:
         duration = resolution * 60000
         start = created // duration * duration
         end = start + duration
+        if self.settings.scanner_source == 'jupiter' and self.provider == 'gecko':
+            key = self.window_key(pair)
+            if resolution == 1 and key not in self.closed_windows:
+                for minutes in (60, 5):
+                    close = (created // (minutes*60000) + 1) * minutes*60000
+                    if now_ms() >= close + 60000:
+                        await self.load_closed_window(pair, minutes)
+                        break
+            if self.has_closed_bar(pair, resolution):
+                if resolution != 1:
+                    self.window_hits += 1
+                return self.closed_windows[key][resolution]
         # Query historical bucket explicitly, never substitute the oldest available
         # recent bar when a queue is delayed. A minute aligns to UTC, not pool age.
         bars = await self.candles(pair, resolution, 'candidate', end // 1000)
@@ -250,6 +302,7 @@ class CandleProvider:
         return {
             'warnings': warnings,
             'candle_source': self.candle_source,
+            'closed_candle_reuse': self.window_hits,
             'candle_requests_today': self.budget.used(self.provider, day),
             'candle_requests_month': self.budget.used(self.provider, month),
             'candle_daily_limit': self.settings.candle_daily_requests,

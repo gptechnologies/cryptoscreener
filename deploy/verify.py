@@ -83,6 +83,13 @@ def main():
                 print(('PASS' if passed else 'WAIT') + ': ' + label, flush=True)
             print('Candidates: {}; qualified: {}; backlog: {}'.format(
                 health.get('candidate_count'), health.get('qualified_count'), health.get('candidate_backlog')))
+            providers = health.get('providers') or {}
+            if providers.get('mint_queue'):
+                queue = providers['mint_queue']
+                dex = providers['dex_requests']
+                print(f"PumpPortal {providers['migrations']['state']} · {queue['pending']} tracked mints · "
+                      f"{queue['due']} due · {dex['total']} DEX requests in 60s · "
+                      f"{dex['rate_limits']} DEX rate limits since start")
             if health.get('watched_chains') == []:
                 print('Discovery is paused. Select a chain in the scanner and run the check again.')
                 return 2

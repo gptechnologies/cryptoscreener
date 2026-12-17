@@ -69,15 +69,15 @@ class Scanner:
         self.quote_last_sent = {}
         self.quote_tasks = set()
         self.native = settings.scanner_source == "helius"
+        self.discovery_wake = asyncio.Event()
         self.jupiter = settings.scanner_source == 'jupiter'
         if self.jupiter:
             self.db.set_watched_chains(self.db.watched_chains & {'solana'}, persist=False)
-            self.browser = JupiterSource(settings, self.api)
+            self.browser = JupiterSource(settings, self.api, db, self.discovery_wake)
         else:
             self.browser = SolanaSource(settings, db) if self.native else BrowserSource(settings)
         if not self.native:
             self.browser.set_watched_chains(self.db.watched_chains)
-        self.discovery_wake = asyncio.Event()
         self.trending_wake = asyncio.Event()
         self.market_wake = asyncio.Event()
         self.candles = self.browser if self.native else CandleProvider(settings, db)
@@ -148,6 +148,8 @@ class Scanner:
         self.db.shorten_screener_market_schedule(0)
         if not self.native:
             self.db.requeue_browser_candidates(self.settings.candidate_max_age_hours)
+        if self.jupiter:
+            self.browser.start_background()
         self.tasks = [
             asyncio.create_task(self.discovery_loop(), name="discovery"),
             asyncio.create_task(self.candidate_loop(), name="candidates"),
@@ -161,7 +163,8 @@ class Scanner:
 
     def effective_market_refresh(self):
         rows = self.db.screener_market_rows() + self.db.watchlist_market_rows()
-        return max(refresh_intervals(rows, self.api.monitoring_rate(), max(1, self.settings.qualified_refresh)).values())
+        return max(refresh_intervals(rows, self.api.monitoring_rate(), max(1, self.settings.qualified_refresh),
+                                     watch_share=100/160 if self.jupiter else .8).values())
 
     async def stop(self):
         for task in self.tasks:
@@ -233,7 +236,9 @@ class Scanner:
                 if observed:
                     self.events.publish('qualified_sighting_added')
                 self.events.publish('health')
-                await self.wait_for_discovery(max(0, self.settings.discovery_interval - (asyncio.get_running_loop().time() - scan_started)))
+                delay = self.browser.next_delay() if self.jupiter else max(
+                    0, self.settings.discovery_interval - (asyncio.get_running_loop().time() - scan_started))
+                await self.wait_for_discovery(delay)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -320,9 +325,20 @@ class Scanner:
         for chain, addresses in grouped.items():
             if not self.db.is_chain_watched(chain):
                 continue
-            if trending:
-                await self.metadata_limiter.wait()
-            markets.extend(await self.api.pairs(chain, list(dict.fromkeys(addresses))))
+            cache = self.api.cache if self.jupiter and chain == 'solana' else None
+            unique = list(dict.fromkeys(addresses))
+            cached = [address for address in unique if cache and cache.fresh(address)]
+            missing = [address for address in unique if address not in cached]
+            if missing:
+                if trending:
+                    await self.metadata_limiter.wait()
+                markets.extend(await self.api.pairs(chain, missing))
+            # Metadata may have waited for its own rate limit. Check TTL again
+            # before use and let the durable intake retry expired rows.
+            for address in cached:
+                row = cache.get(address)
+                if row:
+                    markets.append(row)
         for row in observations:
             chain, address = row['identifier'].split('/', 1) if '/' in row['identifier'] else ('solana', row['identifier'])
             if not self.db.is_chain_watched(chain):
@@ -539,6 +555,9 @@ class Scanner:
                     self.db.set_candidate_state(pair_id, STATUS[next_stage], next_stage, 0)
                     logger.info("CANDLE_%s_FAILED pair=%s volume_usd=%.2f", stage.upper(), pair["pair_address"], bar.volume_usd)
                     self.events.publish("candidate_updated")
+                    # At most two further stages, with no new network dispatch.
+                    if self.jupiter and self.candles.has_closed_bar(current, RESOLUTIONS[next_stage]):
+                        await self._evaluate(pair_id)
                 return
             delay = self.settings.candidate_intervals[index]
             if pair['admitted_at'] is not None or pair['trending_only']:
@@ -619,7 +638,8 @@ class Scanner:
         active = {(row['chain'], row['pair_address'], bool(row.get('watchlist_only'))) for row in rows}
         self.quote_last_sent = {key: timestamp for key, timestamp in self.quote_last_sent.items() if key in active}
         target = max(1, self.settings.qualified_refresh)
-        intervals = refresh_intervals(rows, self.api.monitoring_rate(), target)
+        intervals = refresh_intervals(rows, self.api.monitoring_rate(), target,
+                                      watch_share=100/160 if self.jupiter else .8)
         return due_batches(rows, intervals, self.quote_last_sent, self.quote_inflight, now_ms()), max(intervals.values())
 
     def current_market_row(self, request, lane):

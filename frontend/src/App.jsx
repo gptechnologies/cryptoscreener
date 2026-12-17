@@ -1188,6 +1188,12 @@ export default function App() {
       {health.discovery_source === 'helius' ? <span title={health.providers.credit_note}>HELIUS TODAY {Number(health.providers.helius_credits_today).toLocaleString()} / {Number(health.providers.helius_daily_limit).toLocaleString()} · MONTH {Number(health.providers.helius_credits_month).toLocaleString()} / {Number(health.providers.helius_monthly_limit).toLocaleString()}</span> : <span>{health.discovery_diagnostics?.observations?.pending || 0} PENDING</span>}
       <span>CANDLES ≤ {Number(Number(health.providers.candle_requests_per_minute || 0).toFixed(1))}/MIN</span>
     </div>}
+    {health?.discovery_source === 'jupiter' && health.providers?.mint_queue && <div className="scanner-summary">
+      <span>PUMPPORTAL · {health.providers.migrations.state.toUpperCase()} · {health.providers.migrations.received ?? 0} MIGRATIONS SINCE START</span>
+      <span>{health.providers.mint_queue.pending} MINTS TRACKED · {health.providers.mint_queue.due} DUE · {health.providers.mint_queue.overdue_seconds}S MAX DELAY</span>
+      <span>DEX LAST 60S · {health.providers.dex_requests.monitoring}/160 PRICES · {health.providers.dex_requests.discovery}/40 DISCOVERY · {health.providers.dex_requests.metadata}/20 METADATA</span>
+      <span>SINCE START · {health.providers.dex_requests.rate_limits} DEX RATE LIMITS · {health.providers.dex_requests.cache_hits} POOL CACHE HITS · {health.providers.closed_candle_reuse} CANDLES REUSED</span>
+    </div>}
     {Object.entries(health?.discovery_views || {}).map(([view, state]) => <DiscoveryViewStatus key={view}
       label={view === 'combined' ? 'Discovery' : `${view.toUpperCase()} discovery`} view={state} serverTime={health.server_time} />)}
     {health?.trending_discovery && <DiscoveryViewStatus label="Trending 24H" view={health.trending_discovery} serverTime={health.server_time} />}
