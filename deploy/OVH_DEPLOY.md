@@ -16,6 +16,18 @@ The API mode uses [Jupiter](https://developers.jup.ag/docs/tokens) recent and to
 
 Use `--api` on each release update. To return to browser discovery, redeploy using `--view` instead. The IPv6 alias is specific to the API overlay. Direct Docker restarts keep the selected mode.
 
+## Switch a running scanner to password-only access
+
+For an existing installation with the default IPv4 sslip.io site and an OVH IPv6 address, use this command from the Mac. Replace the example hostname with the VPS name shown in OVH. It must resolve to both server addresses. SSH uses the saved IPv4 host key.
+
+```bash
+python3 deploy/public_access.py vps-example.vps.ovh.us
+```
+
+The helper replaces the IPv4 sslip.io name with the OVH name, removes the website IP restriction and retains the existing HTTPS login. Anyone can reach the login page. Use a strong, unique website password. The IPv6 alias remains available in API mode. The helper saves a private copy of the old proxy environment under `~/chainideas-backups` and recreates only Caddy. It checks for a login challenge on both the home page and the snapshot API. It leaves the scanner, database and SSH configuration alone.
+
+After the HTTPS check passes, open the printed URL and sign in. The private loopback link stops working when you close the SSH window. The public URL and scanner run independently of that connection. To restore the prior restriction and hostname, copy the printed backup file back to `~/chainideas/deploy/.env` on the VPS and run `sudo docker compose --profile public up -d --no-deps --force-recreate proxy` from `~/chainideas`.
+
 ## Install or update from the Mac
 
 Confirm the VPS is running in OVH and copy its current public IPv4. Replace `VPS_IPV4` below. SSH uses the `ubuntu` account by default. For another account, append the login name after the IP. The account needs sudo. If OVH issued a temporary password, sign in once using `ssh ubuntu@VPS_IPV4`, change the password and exit.

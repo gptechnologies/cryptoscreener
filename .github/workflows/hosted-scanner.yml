@@ -66,5 +66,26 @@ jobs:
             test "$(curl -ksS --retry 6 --retry-all-errors --resolve "$site:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$site/api/snapshot")" = 401
             curl -kfSs --resolve "$site:443:127.0.0.1" -u scanner:smoke-test-only "https://$site/health" | python3 -c 'import json,sys; h=json.load(sys.stdin); assert h["discovery_source"] == "jupiter" and not h["browser_connected"] and h["discovery_status"] == "STALE"'
           done
+      - name: Remove the site IP restriction without restarting discovery
+        run: |
+          scanner_id=$(docker compose ps -q scanner)
+          echo 'SCANNER_ALLOWED_IPS=192.0.2.1/32' >> deploy/.env
+          docker compose --profile public up -d --no-deps --force-recreate proxy
+          docker compose --profile public cp proxy:/data/caddy/pki/authorities/local/root.crt /tmp/scanner-root.crt
+          export CURL_CA_BUNDLE=/tmp/scanner-root.crt
+          test "$(curl -sS --retry 6 --retry-all-errors -o /dev/null -w '%{http_code}' https://localhost/api/snapshot)" = 403
+          python3 - <<'PY'
+          import time
+          from deploy.public_access import activate, CADDY, protected
+          activate('public.localhost', 'localhost', 'api.localhost', CADDY.read_text())
+          for _ in range(15):
+              if protected('public.localhost', local=True):
+                  break
+              time.sleep(2)
+          else:
+              raise SystemExit('Missing login on new domain')
+          PY
+          test "$scanner_id" = "$(docker compose ps -q scanner)"
+          curl -fsS --resolve public.localhost:443:127.0.0.1 -u scanner:smoke-test-only https://public.localhost/healthz
       - if: failure()
         run: docker compose --profile public logs --tail=100
