@@ -1,5 +1,9 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { addedTime } from '../formatting.js'
+import ChartViewer from './ChartViewer.jsx'
+import { useTriage } from './DiscoveryTools.jsx'
+import { CompareExamples, ManageLibrary, downloadExamples } from './ReviewLibrary.jsx'
+import { preference, writePreference } from '../triage.js'
 import { venueName } from '../screener.js'
 import { IMAGE_ACCEPT, MAX_IMAGE_SIZE, pairName, parsePairLink, tagKey, tradeRequest } from '../tradeExamples.js'
 import { Button, Card, Dialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui.jsx'
@@ -79,23 +83,48 @@ function PairPicker({ api, onClose, onPick, files }) {
   </Dialog>
 }
 
-function SavedField({ label, saved, onSave, limit, multiline = false, placeholder }) {
-  const [draft, setDraft] = useState(saved)
+function SavedField({ label, saved, onSave, limit, multiline = false, placeholder, draftKey }) {
+  const [draft, setDraft] = useState(() => preference(draftKey, saved))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
+  const active = useRef(false)
+  const request = useRef(false)
+  useEffect(() => { active.current = true; return () => { active.current = false } }, [])
   const Input = multiline ? 'textarea' : 'input'
   const changed = draft !== saved
-  return <form className="trade-saved-field" onSubmit={async event => {
-    event.preventDefault()
-    if (!changed || busy) return
-    setBusy(true)
-    setError('')
-    try { setDraft(await onSave(draft)) } catch (err) { setError(err.message) }
-    finally { setBusy(false) }
-  }}>
-    <label className="trade-field">{label}<Input value={draft} maxLength={limit} disabled={busy}
-      placeholder={placeholder} onChange={event => { setDraft(event.target.value); setError('') }} /></label>
-    {changed && <Button variant="stone" size="sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>}
+
+  async function save(value) {
+    if (request.current || value === saved) return
+    request.current = true
+    setBusy(true); setError('')
+    try {
+      const normalized = await saveRef.current(value)
+      if (preference(draftKey, null) === value) writePreference(draftKey, null)
+      if (active.current) setDraft(current => current === value ? normalized : current)
+    } catch (err) {
+      if (active.current) setError(err.message)
+    } finally {
+      request.current = false
+      if (active.current) setBusy(false)
+    }
+  }
+  useEffect(() => {
+    if (!changed || busy || error) return
+    const timer = setTimeout(() => save(draft), 700)
+    return () => clearTimeout(timer)
+  }, [draft, changed, busy, error])
+
+  return <form className="trade-saved-field" onSubmit={event => { event.preventDefault(); save(draft) }}>
+    <label className="trade-field">{label}<Input value={draft} maxLength={limit}
+      placeholder={placeholder} onChange={event => {
+        const value = event.target.value
+        writePreference(draftKey, value === saved ? null : value)
+        setDraft(value); setError('')
+      }} /></label>
+    <span className="review-save-status" role="status">{busy ? 'Saving…' : error ? 'Save failed' : changed ? 'Pending save' : 'Saved'}</span>
+    {error && <Button variant="stone" size="sm" type="submit" disabled={busy}>Retry save</Button>}
     <ErrorText error={error} />
   </form>
 }
@@ -132,9 +161,8 @@ function Tags({ tags, suggestions, onChange }) {
   </section>
 }
 
-function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, mobileDetail, busy, setBusy }) {
-  const [activeId, setActiveId] = useState(null)
-  const [expanded, setExpanded] = useState(false)
+function ScreenshotPanel({ api, example, onImage, onRemove, onOrder, initial, onInitial, initialLocation, mobileDetail, busy, setBusy }) {
+  const [activeId, setActiveId] = useState(initialLocation?.imageId ?? null)
   const [dragging, setDragging] = useState(false)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
@@ -145,6 +173,22 @@ function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, 
   const active = example.images.find(image => image.id === activeId) || example.images.at(-1)
   const endpoint = `/${example.id}/images`
   const imageUrl = image => `${api}/api/trade-examples${endpoint}/${image.id}`
+  const activeIndex = example.images.findIndex(image => image.id === active?.id)
+
+  async function reorder(offset) {
+    if (busy || !active) return
+    const target = activeIndex + offset
+    if (target < 0 || target >= example.images.length) return
+    const ids = example.images.map(image => image.id)
+    const moved = ids.splice(activeIndex, 1)[0]
+    ids.splice(target, 0, moved)
+    setBusy(true); setError('')
+    try {
+      const updated = await tradeRequest(api, `/${example.id}/image-order`, { method: 'PATCH', data: { ids } })
+      onOrder(updated.images)
+    } catch (err) { setError(err.message) }
+    finally { setBusy(false) }
+  }
 
   async function upload(files) {
     if (uploading.current || busy || !files.length) return
@@ -188,6 +232,7 @@ function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, 
   useEffect(() => {
     function paste(event) {
       if (event.defaultPrevented || event.target.closest?.('input, textarea, [contenteditable], dialog')
+        || (active && !event.target.closest?.('.chart-viewport'))
         || (!mobileDetail && window.matchMedia('(max-width: 760px)').matches)) return
       const files = Array.from(event.clipboardData?.files || []).filter(file => file.type.startsWith('image/'))
       if (files.length) { event.preventDefault(); upload(files) }
@@ -197,7 +242,8 @@ function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, 
   })
 
   async function remove() {
-    if (!active || !window.confirm('Remove this screenshot?')) return
+    if (!active || busy || !window.confirm('Remove this screenshot and its chart comments?')) return
+    setBusy(true)
     setError('')
     try {
       await tradeRequest(api, `${endpoint}/${active.id}`, { method: 'DELETE' })
@@ -205,6 +251,7 @@ function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, 
       setActiveId(null)
       setStatus('Screenshot removed.')
     } catch (err) { setError(err.message) }
+    finally { setBusy(false) }
   }
 
   return <section className="trade-charts" aria-label="Chart screenshots"
@@ -225,31 +272,33 @@ function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, 
     }} data-dragging={dragging || undefined}>
     <input ref={input} type="file" accept={IMAGE_ACCEPT} multiple hidden aria-label="Choose chart screenshots"
       onChange={event => { upload(Array.from(event.target.files)); event.target.value = '' }} />
-    {active ? <>
-      <button type="button" className="trade-chart-preview" onClick={() => setExpanded(true)} aria-label="View full-size screenshot">
-        <img src={imageUrl(active)} alt={active.caption || `Chart screenshot for ${pairName(example)}`} />
-      </button>
-      <div className="trade-thumbnails" aria-label="Choose a screenshot">
-        {example.images.map((image, index) => <button key={image.id} type="button" className="trade-thumbnail"
-          aria-label={`Screenshot ${index + 1}${image.caption ? `: ${image.caption}` : ''}`}
-          aria-pressed={image.id === active.id} onClick={() => setActiveId(image.id)}>
-          <img loading="lazy" src={imageUrl(image)} alt="" />
-        </button>)}
-        <Button variant="stone" size="sm" type="button" onClick={() => input.current.click()} disabled={busy}>+ Add screenshots</Button>
-      </div>
-      <div className="trade-caption-row">
-        <SavedField key={active.id} label="Caption" placeholder="What does this chart show?" limit={240} saved={active.caption}
-          onSave={async caption => {
-            const image = await tradeRequest(api, `${endpoint}/${active.id}`, { method: 'PATCH', data: { caption } })
-            onImage(image)
-            return image.caption
-          }} />
-        <button className="trade-quiet" type="button" disabled={busy} onClick={remove}>Remove screenshot</button>
-      </div>
-      {expanded && <Dialog title={active.caption || pairName(example)} className="trade-lightbox" onClose={() => setExpanded(false)}>
-        <img src={imageUrl(active)} alt={active.caption || `Chart screenshot for ${pairName(example)}`} />
-      </Dialog>}
-    </> : <div className="trade-drop">
+    {active ? <ChartViewer api={api} exampleId={example.id} image={active} title={pairName(example)}
+      initialComment={initialLocation?.imageId === active.id ? initialLocation?.commentId : null}
+      onPrevious={activeIndex > 0 ? () => setActiveId(example.images[activeIndex - 1].id) : undefined}
+      onNext={activeIndex + 1 < example.images.length ? () => setActiveId(example.images[activeIndex + 1].id) : undefined}
+      onRemove={remove} afterImage={<>
+        <div className="trade-thumbnails" aria-label="Choose a screenshot">
+          {example.images.map((image, index) => <button key={image.id} type="button" className="trade-thumbnail"
+            aria-label={`Screenshot ${index + 1}${image.caption ? `: ${image.caption}` : ''}`}
+            title={`Added ${saveDate.format(image.added_at)}`} aria-pressed={image.id === active.id} onClick={() => setActiveId(image.id)}>
+            <img loading="lazy" src={imageUrl(image) + '/thumbnail'} alt="" />
+          </button>)}
+          <Button variant="stone" size="sm" type="button" onClick={() => input.current.click()} disabled={busy}>+ Add screenshots</Button>
+        </div>
+        <div className="trade-caption-row">
+          <SavedField key={active.id} label="Caption" placeholder="What does this chart show?" limit={240} saved={active.caption}
+            draftKey={`chainideas.caption.${active.id}`} onSave={async caption => {
+              const image = await tradeRequest(api, `${endpoint}/${active.id}`, { method: 'PATCH', data: { caption } })
+              onImage(image)
+              return image.caption
+            }} />
+          {example.images.length > 1 && <>
+            <Button size="sm" disabled={busy || activeIndex === 0} onClick={() => reorder(-1)}>Move earlier</Button>
+            <Button size="sm" disabled={busy || activeIndex === example.images.length - 1} onClick={() => reorder(1)}>Move later</Button>
+          </>}
+          <button className="trade-quiet" type="button" disabled={busy} onClick={remove}>Remove screenshot</button>
+        </div>
+      </>} /> : <div className="trade-drop">
       <Button variant="stone" type="button" onClick={() => input.current.click()} disabled={busy}>+ Add screenshots</Button>
       <span>Drop files here or paste a screenshot.</span>
       <small>PNG, JPEG, or WebP · up to 8 MB each</small>
@@ -261,35 +310,59 @@ function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, 
   </section>
 }
 
-function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetail, staged, onConsume }) {
+function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetail, staged, onConsume,
+  initialLocation, collections, allExamples, onSelect, version }) {
   const [example, setExample] = useState(null)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [flagPending, setFlagPending] = useState(false)
+  const viewPair = useTriage()?.viewPair
+  const viewedId = useRef(null)
+  useEffect(() => {
+    if (example && viewedId.current !== example.id) {
+      viewedId.current = example.id
+      viewPair?.(example, example.id)
+    }
+  }, [example, viewPair])
   useEffect(() => {
     const abort = new AbortController()
     tradeRequest(api, `/${id}`, { signal: abort.signal }).then(setExample).catch(err => {
       if (!abort.signal.aborted) setError(err.message)
     })
     return () => abort.abort()
-  }, [api, id, retry])
+  }, [api, id, retry, version])
   function editImage(image, removedId) {
     setExample(previous => {
       const images = removedId ? previous.images.filter(item => item.id !== removedId)
         : previous.images.some(item => item.id === image.id)
           ? previous.images.map(item => item.id === image.id ? image : item)
           : [...previous.images, image]
-      return { ...previous, images, image_count: images.length }
+      return { ...previous, images, image_count: images.length, cover_id: images[0]?.id ?? null }
     })
   }
   useEffect(() => { if (example) onSummary(example) }, [example, onSummary])
 
   async function patch(data) {
     const updated = await tradeRequest(api, `/${id}`, { method: 'PATCH', data })
-    setExample(previous => ({ ...previous, ...(data.tags ? { tags: updated.tags } : { notes: updated.notes }) }))
+    setExample(previous => ({
+      ...previous, ...Object.fromEntries(Object.keys(data).map(key => {
+        const field = key === 'reviewed' ? 'reviewed_at' : key
+        return [field, updated[field]]
+      })),
+    }))
     return updated
   }
 
+  async function changeFlags(data) {
+    if (flagPending) return
+    setFlagPending(true); setError('')
+    try { await patch(data) } catch (err) { setError(err.message) } finally { setFlagPending(false) }
+  }
+  const related = example ? allExamples.filter(item => item.id !== id && (
+    item.tags.some(tag => example.tags.some(existing => tagKey(existing) === tagKey(tag))) ||
+    item.collections.some(collection => example.collections.includes(collection) && collections.some(item => item.id === collection))
+  )).slice(0, 6) : []
   return <Card as="section" className="trade-detail" aria-label="Trade example detail">
     <div className="trade-mobile-back"><Button variant="stone" size="sm" onClick={onBack}>← Saved pairs</Button></div>
     {!example ? <div className="trade-empty">
@@ -297,7 +370,9 @@ function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetai
         : <p role="status">Loading example…</p>}
     </div> : <>
       <ScreenshotPanel api={api} example={example} initial={staged} onInitial={onConsume} mobileDetail={mobileDetail}
-        busy={busy} setBusy={setBusy} onImage={image => editImage(image)} onRemove={imageId => editImage(null, imageId)} />
+        busy={busy} setBusy={setBusy} initialLocation={initialLocation}
+        onImage={image => editImage(image)} onRemove={imageId => editImage(null, imageId)}
+        onOrder={images => setExample(previous => ({ ...previous, images, cover_id: images[0]?.id ?? null }))} />
       <header className="trade-detail-heading">
         <div><h2>{pairName(example)}</h2>
           <p>{[example.name !== example.symbol && example.name, example.chain.toUpperCase(), example.dex_id && venueName(example.dex_id)].filter(Boolean).join(' · ')}</p>
@@ -306,13 +381,30 @@ function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetai
       </header>
       <Tags tags={example.tags} suggestions={tags} onChange={next => patch({ tags: next })} />
       <div className="trade-example-meta">
-        <SavedField label="Notes" placeholder="Add context for this trade…" limit={5000} multiline saved={example.notes}
+        <div className="review-example-actions">
+          <Button size="sm" aria-pressed={example.favorite} disabled={flagPending}
+            onClick={() => changeFlags({ favorite: !example.favorite })}>{example.favorite ? '★ Favorite' : '☆ Favorite'}</Button>
+          <Button size="sm" aria-pressed={Boolean(example.reviewed_at)} disabled={flagPending}
+            onClick={() => changeFlags({ reviewed: !example.reviewed_at })}>{example.reviewed_at ? 'Reviewed' : 'Mark reviewed'}</Button>
+          {collections.length > 0 && <details className="review-filter-options"><summary>Collections ({example.collections.filter(id => collections.some(item => item.id === id)).length})</summary>
+            {collections.map(collection => <label key={collection.id}>
+              <input type="checkbox" checked={example.collections.includes(collection.id)} disabled={flagPending}
+                onChange={event => {
+                  const existing = example.collections.filter(id => collections.some(item => item.id === id))
+                  changeFlags({ collections: event.target.checked ? [...existing, collection.id] : existing.filter(id => id !== collection.id) })
+                }} />{collection.name}
+            </label>)}</details>}
+        </div>
+        <SavedField label="Notes" draftKey={`chainideas.example-note.${id}`} placeholder="Add context for this trade…" limit={5000} multiline saved={example.notes}
           onSave={async notes => (await patch({ notes })).notes} />
+        {related.length > 0 && <div className="review-example-actions"><span>Related examples</span>
+          {related.map(item => <Button size="sm" key={item.id} onClick={() => onSelect(item.id)}>{pairName(item)} · {item.chain}</Button>)}
+        </div>}
       </div>
       <footer className="trade-detail-footer">
         <span>Saved {saveDate.format(example.saved_at)}{sourceName[example.source] && ` · ${sourceName[example.source]}`}</span>
         <button className="trade-quiet" type="button" disabled={busy} onClick={async () => {
-          if (!window.confirm(`Remove ${pairName(example)} and its screenshots from Trade Examples?`)) return
+          if (!window.confirm(`Remove ${pairName(example)} and its screenshots and chart comments from Trade Examples?`)) return
           try { await tradeRequest(api, `/${id}`, { method: 'DELETE' }); onDelete(id) }
           catch (err) { setError(err.message) }
         }}>Remove example</button>
@@ -322,20 +414,34 @@ function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetai
   </Card>
 }
 
-export default function TradeExamples({ api, initialId, preview }) {
+export default function TradeExamples({ api, initialId, initialLocation, preview }) {
   const [examples, setExamples] = useState(null)
   const [selected, setSelected] = useState(initialId)
   const [mobileDetail, setMobileDetail] = useState(Boolean(initialId))
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState('')
+  const [filters, setFilters] = useState([])
+  const [collection, setCollection] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const [layout, setLayout] = useState(() => preference('chainideas.review-layout', 'table'))
+  const [collections, setCollections] = useState([])
+  const [marked, setMarked] = useState([])
+  const [compare, setCompare] = useState(false)
+  const [managing, setManaging] = useState(false)
+  const [version, setVersion] = useState(0)
+  const [exporting, setExporting] = useState(false)
+  const [limit, setLimit] = useState(50)
+  const [libraryWidth, setLibraryWidth] = useState(() => preference('chainideas.review-width', 330))
+  const shell = useRef(null)
   const [picker, setPicker] = useState(null)
   const [staged, setStaged] = useState(null)
   const uploadFirst = useRef(null)
   useEffect(() => {
     if (preview) { setExamples([]); return }
     const abort = new AbortController()
+    tradeRequest(api, '/library/collections', { signal: abort.signal }).then(data => setCollections(data.collections))
+      .catch(err => { if (!abort.signal.aborted) setError(err.message) })
     tradeRequest(api, '', { signal: abort.signal }).then(data => {
       if (abort.signal.aborted) return
       setExamples(data.examples)
@@ -354,17 +460,33 @@ export default function TradeExamples({ api, initialId, preview }) {
   }, [])
   const tags = useMemo(() => Array.from(new Map((examples || []).flatMap(example =>
     example.tags.map(tag => [tagKey(tag), tag]))).values()).sort((a, b) => a.localeCompare(b)), [examples])
+  useEffect(() => { writePreference('chainideas.review-layout', layout) }, [layout])
+  useEffect(() => { writePreference('chainideas.review-width', libraryWidth) }, [libraryWidth])
+  function resizeLibrary(width) {
+    setLibraryWidth(Math.max(220, Math.min(width, 600, shell.current.clientWidth - 340)))
+  }
+  useEffect(() => { if (collection && !collections.some(item => item.id === Number(collection))) setCollection('') }, [collections, collection])
+  const activeFilters = filters.filter(filter => tags.some(tag => tagKey(tag) === filter))
   const rows = (examples || []).filter(example => {
     const term = tagKey(search)
-    return (!filter || example.tags.some(tag => tagKey(tag) === filter)) &&
-      (!term || [example.symbol, example.name, example.chain, example.dex_id, example.pair_address,
+    return activeFilters.every(filter => example.tags.some(tag => tagKey(tag) === filter)) &&
+      (!collection || example.collections.includes(Number(collection))) &&
+      (statusFilter !== 'favorite' || example.favorite) && (statusFilter !== 'queue' || !example.reviewed_at) &&
+      (statusFilter !== 'reviewed' || Boolean(example.reviewed_at)) && (!term || [example.symbol, example.name, example.chain, example.dex_id, example.pair_address,
         example.token_address, ...example.tags].some(value => value?.toLowerCase().includes(term)))
   })
+  const visible = rows.slice(0, limit)
+  const selectedIds = marked.filter(id => rows.some(example => example.id === id))
+  function mark(id) { setMarked(previous => previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id]) }
+  async function exportSelection() {
+    setExporting(true); setError('')
+    try { await downloadExamples(api, selectedIds) } catch (err) { setError(err.message) } finally { setExporting(false) }
+  }
   function select(id) {
     setSelected(id)
     setMobileDetail(true)
   }
-  return <section className="trade-examples" data-mobile-detail={mobileDetail || undefined} aria-label="Trade Examples">
+  return <section ref={shell} className="trade-examples" style={{ '--review-list-width': `${libraryWidth}px` }} data-mobile-detail={mobileDetail || undefined} aria-label="Trade Examples">
     <Card as="section" className="trade-library" aria-labelledby="trade-library-title">
       <div className="trade-library-heading">
         <div><h2 id="trade-library-title">Saved pairs</h2><span>{examples?.length ?? 0} saved</span></div>
@@ -373,23 +495,54 @@ export default function TradeExamples({ api, initialId, preview }) {
       <div className="trade-filters">
         <label className="trade-field"><span className="sr-only">Search saved pairs</span><input type="search"
           placeholder="Search pairs or tags" value={search} onChange={event => setSearch(event.target.value)} /></label>
-        <label className="trade-field"><span className="sr-only">Filter by tag</span><select value={filter}
-          onChange={event => setFilter(event.target.value)}>
-          <option value="">All tags</option>
-          {tags.map(tag => <option key={tagKey(tag)} value={tagKey(tag)}>{tag}</option>)}
-        </select></label>
+        <select aria-label="Filter by review status" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+          <option value="">All examples</option><option value="queue">To review</option><option value="reviewed">Reviewed</option><option value="favorite">Favorites</option>
+        </select>
+        <select aria-label="Filter by collection" value={collection} onChange={event => setCollection(event.target.value)}>
+          <option value="">All collections</option>
+          {collections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+        <details className="review-filter-options">
+          <summary>{activeFilters.length ? `${activeFilters.length} tags selected` : 'All tags'}</summary>
+          {tags.map(tag => <label key={tagKey(tag)}><input type="checkbox" checked={filters.includes(tagKey(tag))}
+            onChange={event => setFilters(previous => event.target.checked ? [...previous, tagKey(tag)] : previous.filter(item => item !== tagKey(tag)))} />{tag}</label>)}
+          {!tags.length && <span>No tags yet</span>}
+        </details>
+      </div>
+      <div className="review-library-actions">
+        <Button size="sm" aria-pressed={layout === 'table'} onClick={() => setLayout('table')}>Table</Button>
+        <Button size="sm" aria-pressed={layout === 'gallery'} onClick={() => setLayout('gallery')}>Gallery</Button>
+        <Button size="sm" disabled={preview} onClick={() => setManaging(true)}>Organize</Button>
+        {selectedIds.length > 0 && <>
+          <Button size="sm" disabled={selectedIds.length < 2 || selectedIds.length > 6} onClick={() => setCompare(true)}>Compare ({selectedIds.length})</Button>
+          <Button size="sm" disabled={exporting || selectedIds.length > 50} onClick={exportSelection}>{exporting ? 'Exporting…' : 'Export ZIP'}</Button>
+          <button type="button" className="trade-quiet" onClick={() => setMarked([])}>Clear selection</button>
+        </>}
       </div>
       {error && <div className="trade-empty"><ErrorText error={error} />
         <Button variant="stone" size="sm" onClick={() => { setError(''); setReload(value => value + 1) }}>Retry</Button></div>}
       {!examples && !error && <div className="trade-empty" role="status">Loading saved pairs…</div>}
       {examples?.length > 0 && <div className="trade-library-scroll">
-        <Table className="trade-table">
-          <TableHeader><TableRow><TableHead scope="col">Pair</TableHead><TableHead scope="col">Charts</TableHead><TableHead scope="col">Saved</TableHead></TableRow></TableHeader>
-          <TableBody>{rows.map(example => <TableRow key={example.id} data-active={selected === example.id || undefined}
-            onClick={() => select(example.id)}>
+        {layout === 'gallery' ? <div className="review-gallery">
+          {visible.map(example => <article className="review-gallery-card" key={example.id} data-active={selected === example.id || undefined}>
+            <button type="button" onClick={() => select(example.id)}>
+              {example.cover_id ? <img loading="lazy" alt="" src={`${api}/api/trade-examples/${example.id}/images/${example.cover_id}/thumbnail`} />
+                : <span className="review-gallery-empty">No chart</span>}
+              <strong>{example.favorite ? '★ ' : ''}{pairName(example)}</strong>
+              <small>{example.chain} · {example.image_count} charts{example.tags.length ? ` · ${example.tags.join(', ')}` : ''}</small>
+            </button>
+            <label><input type="checkbox" checked={marked.includes(example.id)} onChange={() => mark(example.id)}
+              aria-label={`Select ${pairName(example)} for comparison or export`} /> Select</label>
+          </article>)}
+        </div> : <Table className="trade-table">
+          <TableHeader><TableRow><TableHead scope="col" className="review-selection-column"><span className="sr-only">Select</span></TableHead><TableHead scope="col">Pair</TableHead><TableHead scope="col">Charts</TableHead><TableHead scope="col">Saved</TableHead></TableRow></TableHeader>
+          <TableBody>{visible.map(example => <TableRow key={example.id} data-active={selected === example.id || undefined}
+            onClick={event => { if (!event.target.closest('input')) select(example.id) }}>
+            <TableCell><input type="checkbox" checked={marked.includes(example.id)} onChange={() => mark(example.id)}
+              aria-label={`Select ${pairName(example)} for comparison or export`} /></TableCell>
             <TableCell><button className="trade-pair-button" type="button"
               aria-current={selected === example.id || undefined} aria-label={`${pairName(example)}, ${example.chain}, ${example.pair_address}`}>
-              <strong>{pairName(example)}</strong>
+              <strong>{example.favorite ? '★ ' : ''}{pairName(example)}</strong>
               <span>{example.chain}{example.dex_id && ` · ${venueName(example.dex_id)}`}</span>
             </button>
               {example.tags.length > 0 && <div className="trade-row-tags">{example.tags.map(tag => <span key={tagKey(tag)}>{tag}</span>)}</div>}
@@ -398,7 +551,8 @@ export default function TradeExamples({ api, initialId, preview }) {
             <TableCell title={saveDate.format(example.saved_at)}>{new Date(example.saved_at).toDateString() === new Date().toDateString()
               ? addedTime(new Date(example.saved_at)) : saveDate.format(example.saved_at).replace(/, \d{4}$/, '')}</TableCell>
           </TableRow>)}</TableBody>
-        </Table>
+        </Table>}
+        {visible.length < rows.length && <Button size="sm" onClick={() => setLimit(value => value + 50)}>Show more</Button>}
         {rows.length === 0 && <div className="trade-empty">No saved pairs match these filters.</div>}
       </div>}
       {examples?.length === 0 && <div className="trade-empty">
@@ -407,7 +561,22 @@ export default function TradeExamples({ api, initialId, preview }) {
         <Button variant="stone" size="sm" disabled={preview} onClick={() => uploadFirst.current.click()}>Upload screenshots first</Button>
       </div>}
     </Card>
+    <div className="review-divider" role="separator" aria-orientation="vertical" tabIndex={0} aria-label="Resize saved pairs pane"
+      aria-valuenow={libraryWidth} aria-valuemin={220} aria-valuemax={600}
+      onPointerDown={event => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }} onPointerMove={event => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeLibrary(event.clientX - shell.current.getBoundingClientRect().left)
+      }} onKeyDown={event => {
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+        event.preventDefault()
+        resizeLibrary(libraryWidth + (event.key === 'ArrowLeft' ? -16 : 16))
+      }} />
     {selected ? <ExampleDetail key={selected} id={selected} api={api} tags={tags} onSummary={refreshSummary}
+      collections={collections} allExamples={examples || []} onSelect={select} version={version}
+      initialLocation={initialId === selected ? initialLocation : null}
       onDelete={id => {
         setExamples(previous => previous.filter(item => item.id !== id))
         setSelected(examples.find(item => item.id !== id)?.id)
@@ -420,11 +589,14 @@ export default function TradeExamples({ api, initialId, preview }) {
         if (event.target.files.length) setPicker(Array.from(event.target.files))
         event.target.value = ''
       }} />
+    {managing && <ManageLibrary api={api} tags={tags} collections={collections} onCollections={setCollections}
+      onTags={items => { setExamples(items); setVersion(value => value + 1) }} onClose={() => setManaging(false)} />}
+    {compare && <CompareExamples api={api} ids={selectedIds} onClose={() => { setCompare(false); setVersion(value => value + 1) }} />}
     {picker && <PairPicker api={api} files={picker} onClose={() => setPicker(null)} onPick={async (pair, files) => {
       const { example } = await tradeRequest(api, '', { method: 'POST', data: { chain: pair.chain, pair_address: pair.pair_address, source: 'manual' } })
       refreshSummary(example)
       setSearch('')
-      setFilter('')
+      setFilters([]); setCollection(''); setStatusFilter('')
       select(example.id)
       setPicker(null)
       if (files.length) setStaged({ id: example.id, files })

@@ -5,13 +5,14 @@ import logging
 import json
 from typing import Annotated, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, Field
 
 from .audit_indicators import colored_indicators
+from .chart_review import backup_before_review_migration
 from .config import settings
 from .db import Database
 from .discovery_history import HISTORY_SORT_FIELDS, history_csv, history_page
@@ -29,6 +30,11 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 class PinUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid')
     pinned: StrictBool
+
+
+class WatchlistObservation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    observation: str = Field(max_length=500)
 
 
 class ChainUpdate(BaseModel):
@@ -74,6 +80,7 @@ def create_app(config=settings):
     @asynccontextmanager
     async def lifespan(app):
         backup_before_trading_migration(config.database_path)
+        backup_before_review_migration(config.database_path)
         db = Database(config.database_path)
         db.set_watched_chains(db.load_watched_chains(), persist=False)
         streaming = StreamingService(config, db)
@@ -81,7 +88,7 @@ def create_app(config=settings):
         audits = LiquidityAudits(config, db, scanner.events, scanner.audit_quote)
         app.state.db, app.state.scanner, app.state.streaming = db, scanner, streaming
         app.state.liquidity_audits = audits
-        app.state.trade_examples = TradeExamples(db)
+        app.state.trade_examples = TradeExamples(db, config.database_path)
         app.state.trading = Trading(db)
         try:
             await streaming.start()
@@ -184,6 +191,24 @@ def create_app(config=settings):
             app.state.scanner.events.publish('candidates_updated')
         return {'deleted_ids': [row['id'] for row in removed],
                 'skipped_ids': sorted(set(selection.ids) - {row['id'] for row in removed})}
+
+    @app.post('/api/qualified/{pair_id}/watchlist')
+    async def promote_watchlist(pair_id: int, request: Request):
+        if request.headers.get('content-type', '').split(';', 1)[0].lower() != 'application/json':
+            raise HTTPException(415, 'Unsupported request format.')
+        if not app.state.db.add_to_watchlist(pair_id):
+            raise HTTPException(404, 'This verified screener pair is no longer available.')
+        app.state.scanner.market_wake.set()
+        app.state.scanner.events.publish('qualified_updated')
+        return {'saved': True}
+
+    @app.patch('/api/watchlist/{entry_id}/observation')
+    async def note_watchlist(entry_id: int, data: WatchlistObservation):
+        note = data.observation.strip()
+        if not app.state.db.save_watchlist_observation(entry_id, note):
+            raise HTTPException(404, 'Watchlist entry not found.')
+        app.state.scanner.events.publish('qualified_updated')
+        return {'observation': note}
 
     @app.delete('/api/watchlist/{entry_id}')
     async def delete_watchlist(entry_id: int):

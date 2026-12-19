@@ -5,10 +5,12 @@ import json
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from PIL import Image
 from starlette.concurrency import run_in_threadpool
 
+from .chart_review import COMMENT_FIELDS, export_examples, migrate_review, thumbnail
 from .db import now_ms
 from .dexscreener import valid_pool
 
@@ -21,7 +23,11 @@ PAIR_FIELDS = '''chain, pool_address AS pair_address, symbol, token_name AS name
                  token_address, dex AS dex_id'''
 EXAMPLE_FIELDS = '''e.id, e.chain, e.pair_address, e.symbol, e.name, e.token_address,
                     e.dex_id, e.source, e.saved_at, e.tags,
-                    e.plan_revision_id,
+                    e.plan_revision_id, e.favorite, e.reviewed_at,
+                    (SELECT id FROM trade_example_images i WHERE i.example_id=e.id
+                        ORDER BY COALESCE(i.position, i.id), i.id LIMIT 1) AS cover_id,
+                    (SELECT json_group_array(collection_id) FROM review_collection_examples c
+                        WHERE c.example_id=e.id) AS collections,
                     (SELECT COUNT(*) FROM trade_example_images i WHERE i.example_id=e.id) AS image_count'''
 IMAGE_FIELDS = 'id, content_type, width, height, caption, added_at'
 SCHEMA = '''
@@ -53,6 +59,9 @@ class ExampleUpdate(BaseModel):
     tags: Optional[list[str]] = Field(default=None, max_length=12)
     notes: Optional[str] = Field(default=None, max_length=5000)
     plan_revision_id: Optional[int] = Field(default=None, gt=0)
+    favorite: Optional[bool] = None
+    reviewed: Optional[bool] = None
+    collections: Optional[list[int]] = Field(default=None, max_length=50)
 
 
 class CaptionUpdate(BaseModel):
@@ -60,9 +69,39 @@ class CaptionUpdate(BaseModel):
     caption: str = Field(max_length=240)
 
 
+class CommentInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    text: str = Field(min_length=1, max_length=3000)
+
+
+class ImageOrder(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    ids: list[int] = Field(min_length=1, max_length=30)
+
+
+class CollectionInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(min_length=1, max_length=60)
+
+
+class TagEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(min_length=1, max_length=32)
+    replacement: str = Field(default='', max_length=32)
+
+
+class ExportSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    ids: list[int] = Field(min_length=1, max_length=50)
+
+
 def serialize(row):
     result = dict(row)
     result['tags'] = json.loads(result['tags'])
+    result['collections'] = json.loads(result['collections'])
+    result['favorite'] = bool(result['favorite'])
     return result
 
 
@@ -78,10 +117,12 @@ def clean_tags(values):
 
 
 class TradeExamples:
-    def __init__(self, db):
+    def __init__(self, db, path=None):
         self.db = db
         self.conn = db.conn
+        self.path = path
         self.conn.executescript(SCHEMA)
+        migrate_review(db)
 
     def list(self):
         rows = self.conn.execute(f'SELECT {EXAMPLE_FIELDS} FROM trade_examples e ORDER BY e.id DESC')
@@ -96,7 +137,7 @@ class TradeExamples:
 
     def detail(self, example_id):
         result = self.require(example_id)
-        rows = self.conn.execute(f'SELECT {IMAGE_FIELDS} FROM trade_example_images WHERE example_id=? ORDER BY id',
+        rows = self.conn.execute(f'SELECT {IMAGE_FIELDS} FROM trade_example_images WHERE example_id=? ORDER BY COALESCE(position,id),id',
                                  (example_id,))
         result['images'] = [dict(row) for row in rows]
         return result
@@ -158,9 +199,11 @@ class TradeExamples:
             used = self.conn.execute('SELECT COALESCE(SUM(bytes), 0) FROM trade_example_images').fetchone()[0]
             if used + len(content) > LIBRARY_LIMIT:
                 raise HTTPException(409, 'Screenshot storage is full. Remove an image to make room.')
+            position = self.conn.execute('''SELECT COALESCE(MAX(COALESCE(position,id)), 0)+1
+                FROM trade_example_images WHERE example_id=?''', (example_id,)).fetchone()[0]
             row = self.conn.execute(f'''INSERT INTO trade_example_images
-                (example_id, digest, content, bytes, content_type, width, height, added_at) VALUES (?,?,?,?,?,?,?,?)
-                RETURNING {IMAGE_FIELDS}''', (example_id, digest, content, len(content), *image_info, now_ms())).fetchone()
+                (example_id, digest, content, bytes, content_type, width, height, added_at, position) VALUES (?,?,?,?,?,?,?,?,?)
+                RETURNING {IMAGE_FIELDS}''', (example_id, digest, content, len(content), *image_info, now_ms(), position)).fetchone()
             return dict(row)
 
     def delete(self, example_id):
@@ -168,6 +211,9 @@ class TradeExamples:
             self.require(example_id)
             self.conn.execute('UPDATE recorded_trades SET example_id=NULL, version=version+1, updated_at=? WHERE example_id=?',
                               (now_ms(), example_id))
+            self.conn.execute('''DELETE FROM chart_comments WHERE image_id IN (
+                SELECT id FROM trade_example_images WHERE example_id=?)''', (example_id,))
+            self.conn.execute('DELETE FROM review_collection_examples WHERE example_id=?', (example_id,))
             self.conn.execute('DELETE FROM trade_example_images WHERE example_id=?', (example_id,))
             self.conn.execute('DELETE FROM trade_examples WHERE id=?', (example_id,))
 
@@ -227,6 +273,19 @@ async def update_example(request: Request, example_id: int, data: ExampleUpdate)
                                   (json.dumps(clean_tags(data.tags)), example_id))
         if data.notes is not None:
             examples.conn.execute('UPDATE trade_examples SET notes=? WHERE id=?', (data.notes, example_id))
+        if data.favorite is not None:
+            examples.conn.execute('UPDATE trade_examples SET favorite=? WHERE id=?', (data.favorite, example_id))
+        if data.reviewed is not None:
+            examples.conn.execute('UPDATE trade_examples SET reviewed_at=? WHERE id=?',
+                                  (now_ms() if data.reviewed else None, example_id))
+        if data.collections is not None:
+            ids = set(data.collections)
+            known = {row['id'] for row in examples.conn.execute('SELECT id FROM review_collections')}
+            if ids - known:
+                raise HTTPException(404, 'A selected collection no longer exists.')
+            examples.conn.execute('DELETE FROM review_collection_examples WHERE example_id=?', (example_id,))
+            examples.conn.executemany('INSERT INTO review_collection_examples VALUES (?,?)',
+                                      [(id_, example_id) for id_ in ids])
         if 'plan_revision_id' in data.model_fields_set:
             revision = data.plan_revision_id
             if revision and not examples.conn.execute('SELECT 1 FROM trading_plan_revisions WHERE id=?',
@@ -284,3 +343,185 @@ async def delete_image(request: Request, example_id: int, image_id: int):
                                        (example_id, image_id))
         if not cursor.rowcount:
             raise HTTPException(404, 'Screenshot not found.')
+        examples.conn.execute('DELETE FROM chart_comments WHERE image_id=?', (image_id,))
+
+
+def image_record(examples, example_id, image_id, fields='id'):
+    row = examples.conn.execute(f'SELECT {fields} FROM trade_example_images WHERE example_id=? AND id=?',
+                                (example_id, image_id)).fetchone()
+    if not row:
+        raise HTTPException(404, 'Screenshot not found.')
+    return row
+
+
+@router.get('/{example_id}/images/{image_id}/thumbnail')
+async def screenshot_thumbnail(request: Request, example_id: int, image_id: int):
+    row = image_record(store(request), example_id, image_id, 'content')
+    content = await run_in_threadpool(thumbnail, row['content'])
+    return Response(content, media_type='image/webp', headers={
+        'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff',
+    })
+
+
+@router.patch('/{example_id}/image-order')
+async def order_images(request: Request, example_id: int, order: ImageOrder):
+    examples = store(request)
+    with examples.db.transaction():
+        example = examples.detail(example_id)
+        if sorted(order.ids) != sorted(image['id'] for image in example['images']):
+            raise HTTPException(409, 'Screenshots changed. Reopen the example and try again.')
+        examples.conn.executemany('UPDATE trade_example_images SET position=? WHERE id=?',
+                                  enumerate(order.ids, 1))
+        return examples.detail(example_id)
+
+
+@router.get('/{example_id}/images/{image_id}/comments')
+async def list_comments(request: Request, example_id: int, image_id: int):
+    examples = store(request)
+    image_record(examples, example_id, image_id)
+    rows = examples.conn.execute(f'SELECT {COMMENT_FIELDS} FROM chart_comments WHERE image_id=? ORDER BY id', (image_id,))
+    return {'comments': [dict(row) for row in rows]}
+
+
+def save_comment(examples, example_id, image_id, comment, comment_id=None):
+    text = comment.text.strip()
+    if not text:
+        raise HTTPException(422, 'Enter a comment.')
+    timestamp = now_ms()
+    with examples.db.transaction():
+        image_record(examples, example_id, image_id)
+        if comment_id is None:
+            count = examples.conn.execute('SELECT COUNT(*) FROM chart_comments WHERE image_id=?', (image_id,)).fetchone()[0]
+            if count >= 200:
+                raise HTTPException(409, 'This screenshot already has 200 comments.')
+            row = examples.conn.execute(f"""INSERT INTO chart_comments (image_id,x,y,text,created_at,updated_at)
+                VALUES (?,?,?,?,?,?) RETURNING {COMMENT_FIELDS}""",
+                (image_id, comment.x, comment.y, text, timestamp, timestamp)).fetchone()
+        else:
+            row = examples.conn.execute(f"""UPDATE chart_comments SET x=?, y=?, text=?, updated_at=?
+                WHERE image_id=? AND id=? RETURNING {COMMENT_FIELDS}""",
+                (comment.x, comment.y, text, timestamp, image_id, comment_id)).fetchone()
+            if row is None:
+                raise HTTPException(404, 'Comment not found.')
+        return dict(row)
+
+
+@router.post('/{example_id}/images/{image_id}/comments', status_code=201)
+async def add_comment(request: Request, example_id: int, image_id: int, comment: CommentInput):
+    require_type(request, 'application/json')
+    return save_comment(store(request), example_id, image_id, comment)
+
+
+@router.patch('/{example_id}/images/{image_id}/comments/{comment_id}')
+async def edit_comment(request: Request, example_id: int, image_id: int, comment_id: int, comment: CommentInput):
+    return save_comment(store(request), example_id, image_id, comment, comment_id)
+
+
+@router.delete('/{example_id}/images/{image_id}/comments/{comment_id}', status_code=204)
+async def delete_comment(request: Request, example_id: int, image_id: int, comment_id: int):
+    examples = store(request)
+    with examples.db.transaction():
+        image_record(examples, example_id, image_id)
+        if not examples.conn.execute('DELETE FROM chart_comments WHERE image_id=? AND id=?',
+                                     (image_id, comment_id)).rowcount:
+            raise HTTPException(404, 'Comment not found.')
+
+
+@router.get('/library/collections')
+async def list_collections(request: Request):
+    rows = store(request).conn.execute('SELECT id,name FROM review_collections ORDER BY name')
+    return {'collections': [dict(row) for row in rows]}
+
+
+def collection_name(examples, data, collection_id=None):
+    name = ' '.join(data.name.split())
+    if not name:
+        raise HTTPException(422, 'Enter a collection name.')
+    with examples.db.transaction():
+        row = examples.conn.execute('SELECT id FROM review_collections WHERE name=?', (name,)).fetchone()
+        if row and row['id'] != collection_id:
+            raise HTTPException(409, 'That collection name is already in use.')
+        if collection_id is None:
+            row = examples.conn.execute('INSERT INTO review_collections (name) VALUES (?) RETURNING id,name',
+                                        (name,)).fetchone()
+        else:
+            row = examples.conn.execute('UPDATE review_collections SET name=? WHERE id=? RETURNING id,name',
+                                        (name, collection_id)).fetchone()
+            if not row:
+                raise HTTPException(404, 'Collection not found.')
+        return dict(row)
+
+
+@router.post('/library/collections', status_code=201)
+async def add_collection(request: Request, data: CollectionInput):
+    require_type(request, 'application/json')
+    return collection_name(store(request), data)
+
+
+@router.patch('/library/collections/{collection_id}')
+async def rename_collection(request: Request, collection_id: int, data: CollectionInput):
+    return collection_name(store(request), data, collection_id)
+
+
+@router.delete('/library/collections/{collection_id}', status_code=204)
+async def delete_collection(request: Request, collection_id: int):
+    examples = store(request)
+    with examples.db.transaction():
+        if not examples.conn.execute('DELETE FROM review_collections WHERE id=?', (collection_id,)).rowcount:
+            raise HTTPException(404, 'Collection not found.')
+        examples.conn.execute('DELETE FROM review_collection_examples WHERE collection_id=?', (collection_id,))
+
+
+@router.patch('/library/tags')
+async def update_library_tag(request: Request, data: TagEdit):
+    examples = store(request)
+    target = data.name.strip().casefold()
+    if not target:
+        raise HTTPException(422, 'Choose a tag.')
+    with examples.db.transaction():
+        rows = examples.conn.execute('SELECT id,tags FROM trade_examples').fetchall()
+        for row in rows:
+            tags = json.loads(row['tags'])
+            if any(tag.casefold() == target for tag in tags):
+                updated = clean_tags([data.replacement if tag.casefold() == target else tag for tag in tags])
+                examples.conn.execute('UPDATE trade_examples SET tags=? WHERE id=?', (json.dumps(updated), row['id']))
+    return {'examples': examples.list()}
+
+
+@router.get('/library/search')
+async def search_library(request: Request, q: str = Query('', max_length=200)):
+    term = q.strip().lower()
+    if not term:
+        return {'pairs': [], 'examples': [], 'comments': []}
+    examples = store(request)
+    hits = examples.conn.execute("""SELECT id,symbol,name,chain,pair_address,tags,substr(notes,1,120) AS note
+        FROM trade_examples WHERE instr(lower(COALESCE(symbol,'') || ' ' || COALESCE(name,'') || ' ' ||
+        pair_address || ' ' || COALESCE(token_address,'') || ' ' || tags || ' ' || notes),?)>0
+        ORDER BY id DESC LIMIT 20""", (term,))
+    comments = examples.conn.execute("""SELECT e.id AS example_id, e.symbol, e.chain, e.pair_address,
+        c.id, c.image_id, substr(c.text,1,160) AS text FROM chart_comments c
+        JOIN trade_example_images i ON c.image_id=i.id JOIN trade_examples e ON i.example_id=e.id
+        WHERE instr(lower(c.text),?)>0 ORDER BY c.id DESC LIMIT 20""", (term,))
+    return {'pairs': examples.search(q.strip()), 'examples': [serialize_search(row) for row in hits],
+            'comments': [dict(row) for row in comments]}
+
+
+def serialize_search(row):
+    item = dict(row)
+    item['tags'] = json.loads(item['tags'])
+    return item
+
+
+@router.post('/library/export')
+async def export_library(request: Request, selection: ExportSelection):
+    require_type(request, 'application/json')
+    archive = await run_in_threadpool(export_examples, store(request).path, list(dict.fromkeys(selection.ids)))
+
+    def chunks():
+        with archive:
+            while chunk := archive.read(256 * 1024):
+                yield chunk
+
+    return StreamingResponse(chunks(), media_type='application/zip', headers={
+        'Content-Disposition': 'attachment; filename="chainideas-examples.zip"', 'Cache-Control': 'private, no-store',
+    })

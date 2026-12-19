@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState
 import { createPortal } from 'react-dom'
 import { Button, TableCell } from './ui.jsx'
 import { addedTime, dateTime } from '../formatting.js'
+import { useTriage } from './DiscoveryTools.jsx'
+import { rowEditor } from '../triage.js'
 
 export const CLEAR_SCOPE_NAMES = {
   unpinned: 'Volume Screener',
@@ -122,12 +124,17 @@ export function ClearSelectedButton({ selection, scope, onClear, pendingAction, 
   </>
 }
 
-export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, onAddExample }) {
+export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, onAddExample, pair, scope, onDetails }) {
   const [openAt, setOpenAt] = useState(null)
   const trigger = useRef(null)
   const popup = useRef(null)
   const anchorPosition = useRef(null)
   const menuId = useId()
+  const triage = useTriage()
+  const triageEnabled = pair && triage && !triage.preview
+  const watch = triageEnabled && ['unpinned', 'pinned'].includes(scope) && !pair.intake_pending
+  const canHide = triageEnabled && ['unpinned', 'pinned', 'watchlist'].includes(scope)
+  const actionKeys = triage?.keys || {}
   const open = Boolean(openAt && !disabled)
 
   // Live sorting can move the anchor while the menu is open.
@@ -142,8 +149,8 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
     const above = anchor.top - gap - height
     const below = anchor.bottom + gap
     const top = below + height > window.innerHeight - margin && above >= margin ? above : below
-    menu.style.left = `${Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin))}px`
-    menu.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`
+    menu.style.left = `${Math.max(margin, Math.min(openAt.x ?? anchor.left, window.innerWidth - width - margin))}px`
+    menu.style.top = `${Math.max(margin, Math.min(openAt.y ?? top, window.innerHeight - height - margin))}px`
   })
 
   useLayoutEffect(() => {
@@ -151,7 +158,7 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
     const button = trigger.current
     const menu = popup.current
     const items = menu.querySelectorAll('[role="menuitem"]')
-    items[openAt === 'last' ? items.length - 1 : 0].focus({ preventScroll: true })
+    items[openAt.last ? items.length - 1 : 0]?.focus({ preventScroll: true })
 
     function dismissOutside(event) {
       if (!button.contains(event.target) && !menu.contains(event.target)) setOpenAt(null)
@@ -179,6 +186,60 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
   useEffect(() => {
     if (disabled && openAt) setOpenAt(null)
   }, [disabled, openAt])
+
+  function openDetails() {
+    triage?.viewPair(pair)
+    onDetails?.()
+  }
+
+  useEffect(() => {
+    if (!triageEnabled) return
+    const row = trigger.current?.closest('tr')
+    if (!row) return
+    row.dataset.keyboardRow = 'true'
+    row.tabIndex = -1
+    function contextMenu(event) {
+      if (disabled || rowEditor(event.target) || event.target.closest('a')) return
+      event.preventDefault()
+      row.focus({ preventScroll: true })
+      setOpenAt({ x: event.clientX, y: event.clientY })
+    }
+    function keyDown(event) {
+      if (event.target !== row && event.target !== trigger.current) return
+      if (disabled || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+        event.preventDefault()
+        setOpenAt({})
+        return
+      }
+      if (event.target !== row) return
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const rows = [...row.parentElement.querySelectorAll('[data-keyboard-row]')]
+        const index = rows.indexOf(row) + (event.key === 'ArrowDown' ? 1 : -1)
+        event.preventDefault()
+        rows[index]?.focus()
+        return
+      }
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
+      const action = key === 'Enter' ? onDetails && openDetails
+        : key === actionKeys.watch && watch ? () => triage.watch(pair)
+          : key === actionKeys.save ? onAddExample
+            : key === actionKeys.chart ? () => triage.openChart(pair)
+              : key === actionKeys.copy ? () => triage.copy(pair.pair_address)
+                : canHide && (key === actionKeys.hide || (key === 'Backspace' && actionKeys.hide === 'Delete'))
+                  ? () => triage.hide(pair, scope) : null
+      if (action) {
+        event.preventDefault()
+        if (!event.repeat) action()
+      }
+    }
+    row.addEventListener('contextmenu', contextMenu)
+    row.addEventListener('keydown', keyDown)
+    return () => {
+      row.removeEventListener('contextmenu', contextMenu)
+      row.removeEventListener('keydown', keyDown)
+    }
+  })
 
   function closeAndFocusTrigger() {
     setOpenAt(null)
@@ -210,11 +271,11 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
   return <div className="row-actions" data-no-expand>
     <button type="button" ref={trigger} className="row-menu-trigger" data-pool-id={id}
       title={`Actions for ${token}`} aria-label={`Actions for ${token}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
-      aria-disabled={disabled || undefined} onClick={() => { if (!disabled) setOpenAt(current => current ? null : 'first') }}
+      aria-disabled={disabled || undefined} onClick={() => { if (!disabled) setOpenAt(current => current ? null : {}) }}
       onKeyDown={event => {
         if (disabled || !['ArrowDown', 'ArrowUp'].includes(event.key)) return
         event.preventDefault()
-        setOpenAt(event.key === 'ArrowUp' ? 'last' : 'first')
+        setOpenAt({ last: event.key === 'ArrowUp' })
       }}>
       <span aria-hidden="true">•••</span>
     </button>
@@ -223,6 +284,34 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
         data-no-expand onKeyDown={handleMenuKey} onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== trigger.current) setOpenAt(null)
         }}>
+        {triageEnabled && <>
+          {onDetails && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, openDetails)}>
+            <span aria-hidden="true">›</span>View details
+          </button>}
+          <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, () => triage.openChart(pair))}>
+            <span aria-hidden="true">↗</span>Open DEX Screener <kbd>{actionKeys.chart}</kbd>
+          </button>
+          {watch && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, () => triage.watch(pair))}>
+            <span aria-hidden="true">+</span>Add to Watchlist <kbd>{actionKeys.watch}</kbd>
+          </button>}
+          {scope === 'watchlist' && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, () => triage.note(pair))}>
+            <span aria-hidden="true">✎</span>{pair.observation ? 'Edit note' : 'Add note'}
+          </button>}
+          <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, () => triage.copy(pair.pair_address))}>
+            <span aria-hidden="true">⧉</span>Copy pool address <kbd>{actionKeys.copy}</kbd>
+          </button>
+          {pair.token_address && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, () => triage.copy(pair.token_address))}>
+            <span aria-hidden="true">⧉</span>Copy token address
+          </button>}
+          {canHide && <>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, () => triage.snooze(pair, scope))}>
+              <span aria-hidden="true">◷</span>Snooze in this table
+            </button>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, () => triage.hide(pair, scope))}>
+              <span aria-hidden="true">–</span>Dismiss from this table <kbd>{actionKeys.hide}</kbd>
+            </button>
+          </>}
+        </>}
         {onPin && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, onPin)}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             <path d="M8 3h8l-1 6 4 4v2H5v-2l4-4-1-6Z M12 15v7" />
@@ -230,10 +319,10 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
           {pinned ? 'Unpin' : 'Pin'}
         </button>}
         {onAddExample && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, onAddExample)}>
-          <span aria-hidden="true">+</span>Save to Trade Examples
+          <span aria-hidden="true">+</span>Save to Trade Examples {triageEnabled && <kbd>{actionKeys.save}</kbd>}
         </button>}
         {onRemove && <button type="button" role="menuitem" tabIndex={-1} className="row-menu-remove" onClick={event => chooseAction(event, onRemove)}>
-          <span aria-hidden="true">×</span>Remove
+          <span aria-hidden="true">×</span>{canHide && scope !== 'watchlist' ? 'Remove pool permanently' : 'Remove'}
         </button>}
       </div>,
       document.body

@@ -245,6 +245,8 @@ class Database:
             watchlist_columns = {row['name'] for row in self.conn.execute('PRAGMA table_info(watchlist)')}
             if 'next_market_refresh_at' not in watchlist_columns:
                 self.conn.execute('ALTER TABLE watchlist ADD COLUMN next_market_refresh_at INTEGER')
+            if 'observation' not in watchlist_columns:
+                self.conn.execute("ALTER TABLE watchlist ADD COLUMN observation TEXT NOT NULL DEFAULT ''")
             if 'removal_reason' not in watchlist_columns:
                 self.conn.execute('ALTER TABLE watchlist ADD COLUMN removal_reason TEXT')
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx_observation_pending_pair ON discovery_observations(pair_id) WHERE status='pending'")
@@ -586,7 +588,7 @@ class Database:
 
     def watchlist_rows(self):
         rows = self.conn.execute(f"""SELECT {WATCHLIST_FIELDS}, w.id, w.added_at AS watchlist_added_at,
-            w.reason AS watchlist_reason, t.first_trending_at, t.last_trending_at,
+            w.reason AS watchlist_reason, w.observation, t.first_trending_at, t.last_trending_at,
             CASE WHEN p.exceptional_volume_at IS NOT NULL OR p.staging_removed_at IS NOT NULL THEN p.id END AS audit_pool_id,
             a.revision AS liquidity_audit_revision, p.id AS pool_id, w.snapshot, va.payload AS volume_analytics
             FROM watchlist w LEFT JOIN trending_pools t USING(chain, pair_address)
@@ -605,6 +607,28 @@ class Database:
             fields['volume_analytics'] = json.loads(fields['volume_analytics']) if fields['volume_analytics'] else None
             result.append(fields)
         return result
+
+    def add_to_watchlist(self, pair_id):
+        with self.transaction():
+            pair = self.conn.execute(f"""SELECT id FROM pairs WHERE id=? AND identity_verified=1
+                AND {VISIBLE_SCREENER}""" + self.watch_clause(), (pair_id,)).fetchone()
+            if pair is None:
+                return False
+            self._add_watchlist(pair_id, 'manual')
+            snapshot = self._watchlist_snapshot(pair_id)
+            timestamp = now_ms()
+            restored = self.conn.execute("""UPDATE watchlist SET removed_at=NULL, removal_reason=NULL,
+                added_at=?, reason='manual', snapshot=?, next_market_refresh_at=0
+                WHERE chain=? AND pair_address=? AND removed_at IS NOT NULL""",
+                (timestamp, json.dumps(snapshot), snapshot['chain'], snapshot['pair_address'])).rowcount
+            if restored:
+                self.history.fill(snapshot['chain'], snapshot['pair_address'], watchlist_at=timestamp, watchlist_reason='manual')
+        return True
+
+    def save_watchlist_observation(self, entry_id, observation):
+        with self.transaction():
+            return bool(self.conn.execute("""UPDATE watchlist SET observation=?
+                WHERE id=? AND removed_at IS NULL""", (observation, entry_id)).rowcount)
 
     def remove_watchlist(self, entry_id):
         with self.transaction():
