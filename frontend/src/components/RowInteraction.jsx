@@ -74,7 +74,7 @@ export function SelectPageCheckbox({ ids, selection, title, disabled, allMatches
     disabled={disabled || !ids.length} onChange={() => selection.togglePage(ids)} />
 }
 
-export function ClearSelectedButton({ selection, scope, onClear, pendingAction, label = 'CLEAR SCREENER' }) {
+export function ClearSelectedButton({ selection, scope, onClear, pendingAction, label = 'Clear selected' }) {
   const [confirmIds, setConfirmIds] = useState(null)
   const confirmation = useRef(null)
   const titleId = useId()
@@ -101,7 +101,7 @@ export function ClearSelectedButton({ selection, scope, onClear, pendingAction, 
   return <>
     <Button variant="stone" size="sm" className="clear-all-button" type="button" aria-haspopup="dialog"
       disabled={Boolean(pendingAction) || !count} onClick={() => setConfirmIds([...selection.selected])}>
-      {pendingAction?.kind === 'clear' && pendingAction.scope === scope ? 'CLEARING…' : `${label}${count ? ` (${count})` : ''}`}
+      {pendingAction?.kind === 'clear' && pendingAction.scope === scope ? 'Clearing…' : `${label}${count ? ` (${count})` : ''}`}
     </Button>
     {confirmIds && createPortal(
       <dialog ref={confirmation} className="clear-rows-dialog" aria-labelledby={titleId} aria-describedby={descriptionId}
@@ -230,7 +230,7 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
           {pinned ? 'Unpin' : 'Pin'}
         </button>}
         {onAddExample && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, onAddExample)}>
-          <span aria-hidden="true">+</span>Add to Trade Examples
+          <span aria-hidden="true">+</span>Save to Trade Examples
         </button>}
         {onRemove && <button type="button" role="menuitem" tabIndex={-1} className="row-menu-remove" onClick={event => chooseAction(event, onRemove)}>
           <span aria-hidden="true">×</span>Remove

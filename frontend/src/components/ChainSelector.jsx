@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import Icon from './Icon.jsx'
 import { Button, Card } from './ui.jsx'
 
 export const DEFAULT_CHAINS = [
@@ -39,7 +40,7 @@ export default function ChainSelector({ chains, options = DEFAULT_CHAINS, pendin
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
   }}>
     <Button ref={trigger} variant="stone" size="sm" className="chain-trigger"
-      aria-expanded={open} aria-controls="chain-options" disabled={disabled}
+      aria-label={`Chains: ${summary}`} aria-expanded={open} aria-controls="chain-options" disabled={disabled}
       onClick={() => setOpen(value => !value)} onKeyDown={event => {
         if (event.key === 'ArrowDown') {
           event.preventDefault()
@@ -47,7 +48,7 @@ export default function ChainSelector({ chains, options = DEFAULT_CHAINS, pendin
           requestAnimationFrame(() => panel.current?.querySelector('input:not(:disabled)')?.focus())
         }
       }}>
-      CHAINS: {summary} <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d={open ? 'm3 7 3-3 3 3' : 'm3 5 3 3 3-3'} stroke="currentColor" strokeWidth="1.5" /></svg>
+      {summary} <Icon name={open ? 'ascending' : 'chevron'} size={13} />
     </Button>
     {open && <Card className="chain-dropdown" id="chain-options" ref={panel}>
       <fieldset aria-busy={pending}>

@@ -2,28 +2,13 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { addedTime } from '../formatting.js'
 import { venueName } from '../screener.js'
 import { IMAGE_ACCEPT, MAX_IMAGE_SIZE, pairName, parsePairLink, tagKey, tradeRequest } from '../tradeExamples.js'
-import { Button, Card, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui.jsx'
+import { Button, Card, Dialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui.jsx'
 
 const saveDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 const pairKey = pair => `${pair.chain}/${pair.pair_address}`
 const chartLink = pair => `https://dexscreener.com/${encodeURIComponent(pair.chain)}/${encodeURIComponent(pair.pair_address)}`
-const sourceName = { volume: 'Volume Screener', watchlist: 'Watchlist', discovery: 'Discovery' }
-
-function Dialog({ children, title, onClose, className = '' }) {
-  const ref = useRef(null)
-  const id = useId()
-  useEffect(() => {
-    const dialog = ref.current
-    dialog.showModal()
-    dialog.querySelector('[data-dialog-focus]')?.focus()
-    return () => { if (dialog.open) dialog.close() }
-  }, [])
-  return <dialog ref={ref} className={`trade-dialog ${className}`} aria-labelledby={id}
-    onCancel={event => { event.preventDefault(); onClose() }}>
-    <header><h2 id={id}>{title}</h2><Button variant="stone" size="sm" onClick={onClose}>Close</Button></header>
-    {children}
-  </dialog>
-}
+const sourceName = { volume: 'Volume Screener', pinned: 'Pinned Screener', watchlist: 'Watchlist',
+  discovery: 'Discovery History', streaming: 'Streaming', manual: 'Manually added' }
 
 function ErrorText({ error }) {
   return error ? <p className="trade-error" role="alert">{error}</p> : null
@@ -240,21 +225,18 @@ function ScreenshotPanel({ api, example, onImage, onRemove, initial, onInitial, 
     }} data-dragging={dragging || undefined}>
     <input ref={input} type="file" accept={IMAGE_ACCEPT} multiple hidden aria-label="Choose chart screenshots"
       onChange={event => { upload(Array.from(event.target.files)); event.target.value = '' }} />
-    <div className="trade-chart-heading">
-      <h3>Charts <span>{example.images.length}</span></h3>
-      {active && <Button variant="stone" size="sm" type="button" onClick={() => input.current.click()} disabled={busy}>+ Add screenshots</Button>}
-    </div>
     {active ? <>
       <button type="button" className="trade-chart-preview" onClick={() => setExpanded(true)} aria-label="View full-size screenshot">
         <img src={imageUrl(active)} alt={active.caption || `Chart screenshot for ${pairName(example)}`} />
       </button>
-      {example.images.length > 1 && <div className="trade-thumbnails" aria-label="Choose a screenshot">
+      <div className="trade-thumbnails" aria-label="Choose a screenshot">
         {example.images.map((image, index) => <button key={image.id} type="button" className="trade-thumbnail"
           aria-label={`Screenshot ${index + 1}${image.caption ? `: ${image.caption}` : ''}`}
           aria-pressed={image.id === active.id} onClick={() => setActiveId(image.id)}>
           <img loading="lazy" src={imageUrl(image)} alt="" />
         </button>)}
-      </div>}
+        <Button variant="stone" size="sm" type="button" onClick={() => input.current.click()} disabled={busy}>+ Add screenshots</Button>
+      </div>
       <div className="trade-caption-row">
         <SavedField key={active.id} label="Caption" placeholder="What does this chart show?" limit={240} saved={active.caption}
           onSave={async caption => {
@@ -314,6 +296,8 @@ function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetai
       {error ? <><ErrorText error={error} /><Button variant="stone" size="sm" onClick={() => { setError(''); setRetry(value => value + 1) }}>Retry</Button></>
         : <p role="status">Loading example…</p>}
     </div> : <>
+      <ScreenshotPanel api={api} example={example} initial={staged} onInitial={onConsume} mobileDetail={mobileDetail}
+        busy={busy} setBusy={setBusy} onImage={image => editImage(image)} onRemove={imageId => editImage(null, imageId)} />
       <header className="trade-detail-heading">
         <div><h2>{pairName(example)}</h2>
           <p>{[example.name !== example.symbol && example.name, example.chain.toUpperCase(), example.dex_id && venueName(example.dex_id)].filter(Boolean).join(' · ')}</p>
@@ -321,8 +305,6 @@ function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetai
         <a href={chartLink(example)} target="_blank" rel="noreferrer" className="dex-link">Open DEX Screener ↗</a>
       </header>
       <Tags tags={example.tags} suggestions={tags} onChange={next => patch({ tags: next })} />
-      <ScreenshotPanel api={api} example={example} initial={staged} onInitial={onConsume} mobileDetail={mobileDetail}
-        busy={busy} setBusy={setBusy} onImage={image => editImage(image)} onRemove={imageId => editImage(null, imageId)} />
       <div className="trade-example-meta">
         <SavedField label="Notes" placeholder="Add context for this trade…" limit={5000} multiline saved={example.notes}
           onSave={async notes => (await patch({ notes })).notes} />
@@ -385,7 +367,7 @@ export default function TradeExamples({ api, initialId, preview }) {
   return <section className="trade-examples" data-mobile-detail={mobileDetail || undefined} aria-label="Trade Examples">
     <Card as="section" className="trade-library" aria-labelledby="trade-library-title">
       <div className="trade-library-heading">
-        <div><h2 id="trade-library-title">Trade Examples</h2><span>{examples?.length ?? 0} saved</span></div>
+        <div><h2 id="trade-library-title">Saved pairs</h2><span>{examples?.length ?? 0} saved</span></div>
         <Button variant="stone" size="sm" onClick={() => setPicker([])} disabled={preview || !examples}>+ Add pair</Button>
       </div>
       <div className="trade-filters">

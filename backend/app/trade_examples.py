@@ -21,6 +21,7 @@ PAIR_FIELDS = '''chain, pool_address AS pair_address, symbol, token_name AS name
                  token_address, dex AS dex_id'''
 EXAMPLE_FIELDS = '''e.id, e.chain, e.pair_address, e.symbol, e.name, e.token_address,
                     e.dex_id, e.source, e.saved_at, e.tags,
+                    e.plan_revision_id,
                     (SELECT COUNT(*) FROM trade_example_images i WHERE i.example_id=e.id) AS image_count'''
 IMAGE_FIELDS = 'id, content_type, width, height, caption, added_at'
 SCHEMA = '''
@@ -44,13 +45,14 @@ class PairInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     chain: str = Field(min_length=1, max_length=64)
     pair_address: str = Field(min_length=2, max_length=200)
-    source: Literal['volume', 'watchlist', 'discovery', 'manual'] = 'manual'
+    source: Literal['volume', 'pinned', 'watchlist', 'discovery', 'streaming', 'manual'] = 'manual'
 
 
 class ExampleUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid')
     tags: Optional[list[str]] = Field(default=None, max_length=12)
     notes: Optional[str] = Field(default=None, max_length=5000)
+    plan_revision_id: Optional[int] = Field(default=None, gt=0)
 
 
 class CaptionUpdate(BaseModel):
@@ -164,6 +166,8 @@ class TradeExamples:
     def delete(self, example_id):
         with self.db.transaction():
             self.require(example_id)
+            self.conn.execute('UPDATE recorded_trades SET example_id=NULL, version=version+1, updated_at=? WHERE example_id=?',
+                              (now_ms(), example_id))
             self.conn.execute('DELETE FROM trade_example_images WHERE example_id=?', (example_id,))
             self.conn.execute('DELETE FROM trade_examples WHERE id=?', (example_id,))
 
@@ -223,6 +227,12 @@ async def update_example(request: Request, example_id: int, data: ExampleUpdate)
                                   (json.dumps(clean_tags(data.tags)), example_id))
         if data.notes is not None:
             examples.conn.execute('UPDATE trade_examples SET notes=? WHERE id=?', (data.notes, example_id))
+        if 'plan_revision_id' in data.model_fields_set:
+            revision = data.plan_revision_id
+            if revision and not examples.conn.execute('SELECT 1 FROM trading_plan_revisions WHERE id=?',
+                                                      (revision,)).fetchone():
+                raise HTTPException(422, 'The selected plan revision does not exist.')
+            examples.conn.execute('UPDATE trade_examples SET plan_revision_id=? WHERE id=?', (revision, example_id))
         return examples.detail(example_id)
 
 

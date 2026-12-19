@@ -19,6 +19,7 @@ from .liquidity_audit import LiquidityAudits
 from .market_data.streaming import StreamingService
 from .scanner import Scanner
 from .trade_examples import TradeExamples, router as trade_examples_router
+from .trading import Trading, backup_before_trading_migration, router as trading_router
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -72,6 +73,7 @@ async def scanner_events(scanner):
 def create_app(config=settings):
     @asynccontextmanager
     async def lifespan(app):
+        backup_before_trading_migration(config.database_path)
         db = Database(config.database_path)
         db.set_watched_chains(db.load_watched_chains(), persist=False)
         streaming = StreamingService(config, db)
@@ -80,6 +82,7 @@ def create_app(config=settings):
         app.state.db, app.state.scanner, app.state.streaming = db, scanner, streaming
         app.state.liquidity_audits = audits
         app.state.trade_examples = TradeExamples(db)
+        app.state.trading = Trading(db)
         try:
             await streaming.start()
             scanner.start()
@@ -102,6 +105,7 @@ def create_app(config=settings):
     )
 
     app.include_router(trade_examples_router)
+    app.include_router(trading_router)
 
     def qualified_rows(compact):
         rows = app.state.db.qualified(compact=compact)

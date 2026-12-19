@@ -1,8 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import Icon from './components/Icon.jsx'
 import ChainSelector from './components/ChainSelector.jsx'
 import LiquidityAuditReport from './components/LiquidityAuditReport.jsx'
 import ScannerWorkspace from './components/ScannerWorkspace.jsx'
 import TradeExamples from './components/TradeExamples.jsx'
+import AppSidebar, { PAGE_TITLES } from './components/AppSidebar.jsx'
+import TradingPlan from './components/TradingPlan.jsx'
+import TradeLedger from './components/TradeLedger.jsx'
+import TradeAnalysis from './components/TradeAnalysis.jsx'
 import { pairName, tradeRequest } from './tradeExamples.js'
 import { DEFAULT_WORKSPACE_LAYOUT, loadWorkspaceLayout, saveWorkspaceLayout } from './workspaceLayout.js'
 import VolumeAnalytics from './components/VolumeAnalytics.jsx'
@@ -30,11 +35,16 @@ const API = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replac
 const STREAM_WS = `${API.replace(/^http/, 'ws')}/ws/streaming`
 const PAGE_SIZE = 50
 const EMPTY_ROWS = []
-const SCREENER_VIEWS = { workspace: 'Workspace', volume: 'Volume Screener', watchlist: 'Watchlist', discovery: 'Discovery', examples: 'Trade Examples' }
 const watchlistReasons = { trending: 'Trending 24H match', survival: 'Passed the one-hour survival check',
   exceptional_volume: '$1M+ 24h volume', first_1m_volume: 'First 1m volume ≥ $50K',
   first_5m_volume: 'First 5m volume ≥ $100K', first_1h_volume: 'First 1h volume ≥ $1M', manual: 'Added manually' }
-const VIEW_STORAGE_KEY = 'scannerView:v2'
+const SIDEBAR_KEY = 'chainIdeasSidebarCollapsed'
+
+function readPage() {
+  const [page, id] = window.location.hash.slice(1).split('/')
+  return { view: Object.hasOwn(PAGE_TITLES, page) ? page : 'workspace',
+    tradeTarget: page === 'examples' && /^[1-9][0-9]*$/.test(id) ? Number(id) : null }
+}
 
 // Illustrative quotes and candles are confined to ?preview=1.
 const previewQualified = [
@@ -201,11 +211,11 @@ function CompactTokenMetadata({ pair, verification }) {
   </div>
 }
 
-function TokenCell({ token, contract, dexId, addedAt, pair, selection, expanded, detailsId, onExpand, pendingAction }) {
+function TokenCell({ token, contract, dexId, addedAt, pair, selection, expanded, detailsId, onExpand, pendingAction, onAddExample }) {
   return <ExpandableTokenCell className="token-cell" token={token} expanded={expanded} detailsId={detailsId} onExpand={onExpand}>
     <div className="token-summary">
       <AddedTimeCheckbox addedAt={addedAt} checked={selection.selected.has(pair.id)} onChange={() => selection.toggle(pair.id)} token={token} disabled={Boolean(pendingAction)} />
-      <div className="token-identity"><CopyTokenButton token={token} contract={contract} /><TokenVenue dexId={dexId} />{pair && <TrendingTag pair={pair} />}</div>
+      <div className="token-identity"><CopyTokenButton token={token} contract={contract} /><TokenVenue dexId={dexId} />{pair && <TrendingTag pair={pair} />}{onAddExample && <RowActionsMenu id={pair.id} token={token} disabled={Boolean(pendingAction)} onAddExample={onAddExample} />}</div>
     </div>
   </ExpandableTokenCell>
 }
@@ -260,11 +270,12 @@ const previewHistory = previewQualified.map(pair => ({
 
 function ColumnSortButton({ column, sort, onSort }) {
   return <button type="button" className="sort-button" title={column.title} onClick={() => onSort(column.key)} aria-label={`Sort by ${column.label}`}>
-    <span>{column.label}</span><span className="sort-arrow" aria-hidden="true">{sort.key === column.key ? (sort.direction === 'asc' ? '↑' : '↓') : '↕'}</span>
+    <span>{column.label}</span><span className="sort-arrow"><Icon size={10}
+      name={sort.key === column.key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'sort'} /></span>
   </button>
 }
 
-function DiscoveryHistoryTable({ preview, onAddExample }) {
+function DiscoveryHistoryTable({ preview, active, onAddExample }) {
   const [{ query, sort, page }, setControls] = useState(() => initialPanelState('discovery'))
   const [revision, setRevision] = useState(0)
   const [response, setResponse] = useState(null)
@@ -277,8 +288,8 @@ function DiscoveryHistoryTable({ preview, onAddExample }) {
   }, [sort])
 
   useEffect(() => {
-    if (preview) return
-    let active = true
+    if (preview || !active) return
+    let current = true
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 10000)
     const debounce = window.setTimeout(async () => {
@@ -286,20 +297,20 @@ function DiscoveryHistoryTable({ preview, onAddExample }) {
         const result = await fetch(`${API}/api/discovery-history?${params}`, { signal: controller.signal, cache: 'no-store' })
         if (!result.ok) throw new Error('History unavailable')
         const data = await result.json()
-        if (active) setResponse({ params, revision, ...data })
+        if (current) setResponse({ params, revision, ...data })
       } catch {
-        if (active) setResponse({ params, revision, error: true })
+        if (current) setResponse({ params, revision, error: true })
       } finally {
         window.clearTimeout(timeout)
       }
     }, term ? 180 : 0)
     return () => {
-      active = false
+      current = false
       controller.abort()
       window.clearTimeout(timeout)
       window.clearTimeout(debounce)
     }
-  }, [params, preview, revision, term])
+  }, [active, params, preview, revision, term])
 
   const sample = useMemo(() => {
     if (!preview) return null
@@ -495,7 +506,7 @@ const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortA
     const name = pair.symbol || pair.token || 'Pool'
     const destinationPanel = panelsRef.current[destination]
     const hiddenBySearch = destinationPanel && !matchesQuery(pair, destinationPanel.query)
-    announce(`${name} ${destination === 'pinned' ? 'pinned to Pinned Screener' : 'returned to Volume Screener'}.${compact ? ' Open Volume Screener in the view selector to see pinned pools.' : hiddenBySearch ? ' Hidden by that panel’s current search.' : ''}`)
+    announce(`${name} ${destination === 'pinned' ? 'pinned to Pinned Screener' : 'returned to Volume Screener'}.${compact ? ' Open Discovery → Volume Screener to see pinned pools.' : hiddenBySearch ? ' Hidden by that panel’s current search.' : ''}`)
   })
   const removePair = useStableCallback(async function removePair(pair, trigger, scope) {
     const focus = focusAfterAction(trigger, scope)
@@ -523,6 +534,7 @@ const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortA
 })
 
 const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compact, ageInToken, pairs, sortAt, state, onStateChange, expanded, onExpand, loading, pendingAction, onClear, onDelete, onPin, onAddExample, staleAfterSeconds, selectionKey, moveHandle }) {
+  const titleId = useId()
   const { query, sort } = state
   useEffect(() => {
     try { localStorage.setItem(`scannerSort:${scope}`, JSON.stringify(sort)) } catch {}
@@ -552,21 +564,21 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
   }
   const sortByAge = useStableCallback(() => changeSort('pair_age'))
   const nextAgeOrder = sort.key === 'pair_age' && sort.direction === 'asc' ? 'oldest' : 'newest'
-  return <Card className="table-panel qualified-panel" as="section" hidden={hidden} data-screener={scope} aria-labelledby={`${scope}-screener-title`}>
+  return <Card className="table-panel qualified-panel" as="section" hidden={hidden} data-screener={scope} aria-labelledby={titleId}>
     <div className="table-title-strip table-title-strip--actions">
       <div className="screener-heading">
         {moveHandle}
-        <h2 id={`${scope}-screener-title`} tabIndex={-1}>{title}</h2>
-        <span className="table-row-count" aria-live="polite">{total} OF {poolCount}</span>
+        <h2 id={titleId} tabIndex={-1}>{title}</h2>
+        <span className="table-row-count" aria-live="polite">{total === poolCount ? `${total} ${total === 1 ? 'pair' : 'pairs'}` : `${total} of ${poolCount}`}</span>
       </div>
-      <label className="screener-search">
-        <span className="sr-only">Search {title}</span>
-        <input type="search" value={query} onChange={event => updateControls({ query: event.target.value })} placeholder="Token, name or address" />
+      <div className="screener-search">
+        <input type="search" aria-label={`Search ${title}`} value={query}
+          onChange={event => updateControls({ query: event.target.value })} placeholder="Token, name or address" />
         {query && <button type="button" className="search-clear" aria-label={`Clear ${title} search`} onClick={() => updateControls({ query: '' })}>×</button>}
-      </label>
+      </div>
       <div className="screener-heading-actions">
-        {customSort && <Button variant="stone" size="sm" onClick={() => updateControls({ sort: defaults })}>RESET SORT</Button>}
-        <ClearSelectedButton selection={selection} scope={scope} onClear={onClear} pendingAction={pendingAction} label="CLEAR SELECTED" />
+        {customSort && <Button variant="stone" size="sm" className="reset-sort-button" onClick={() => updateControls({ sort: defaults })}><Icon name="reset" size={12} />Reset sort</Button>}
+        <ClearSelectedButton selection={selection} scope={scope} onClear={onClear} pendingAction={pendingAction} label="Clear selected" />
       </div>
     </div>
     <div className="table-scroll" tabIndex={0} role="region" aria-label={`${title} rows`} ref={scroll}
@@ -574,7 +586,10 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
       <TableCaption>{title}. Amounts are in USD. For metric sorts, current readings precede older readings; missing values are last.</TableCaption>
       <TableHeader><TableRow>
         <TableHead scope="col" className="screener-selection">
-          <SelectPageCheckbox ids={matchingIds} selection={selection} title={title} disabled={Boolean(pendingAction)} allMatches />
+          <div className="selection-heading">
+            <SelectPageCheckbox ids={matchingIds} selection={selection} title={title} disabled={Boolean(pendingAction)} allMatches />
+            <span>Time</span>
+          </div>
         </TableHead>
         {columns.map(column => <TableHead scope="col" key={column.key} className={column.className || 'screener-metric'} aria-sort={sort.key === column.key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}>
           <ColumnSortButton column={column} sort={sort} onSort={changeSort} />
@@ -587,7 +602,7 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
         pendingAction={Boolean(pendingAction)} staleAfterSeconds={staleAfterSeconds}
         nextAgeOrder={nextAgeOrder} ageSorted={sort.key === 'pair_age'} ageDirection={sort.direction}
         onAgeSort={sortByAge} columnCount={columns.length + 1} />)}</TableBody>
-    </Table>{!total && <div className="table-empty">{loading ? 'Loading saved pools…' : query.trim() ? 'No matching pools.' : watchlist ? 'Waiting for a pair to reach $1M in 24h volume.' : scope === 'unpinned' && pairs.length ? 'All saved pools are pinned.' : 'Waiting for pools to meet the scanner filters.'}{query.trim() && <Button variant="stone" size="sm" onClick={() => updateControls({ query: '' })}>CLEAR SEARCH</Button>}</div>}</div>
+    </Table>{!total && <div className="table-empty">{loading ? 'Loading saved pools…' : query.trim() ? 'No matching pools.' : watchlist ? 'Waiting for a pair to reach $1M in 24h volume.' : scope === 'unpinned' && pairs.length ? 'All saved pools are pinned.' : 'Waiting for pools to meet the scanner filters.'}{query.trim() && <Button variant="stone" size="sm" onClick={() => updateControls({ query: '' })}>Clear search</Button>}</div>}</div>
   </Card>
 })
 
@@ -603,7 +618,7 @@ const QualifiedPairRow = React.memo(function QualifiedPairRow({ pair, scope, tit
   const quoteLabel = pair.preview ? 'Preview' : freshness === 'waiting' ? 'Waiting'
     : `${freshness === 'stale' ? 'Stale · ' : freshness === 'unavailable' ? 'Unavailable · ' : ''}${observationAge(pair.market_updated_at, now)}`
   const compactQuoteLabel = { waiting: 'Waiting', stale: 'Stale', unavailable: 'Unavailable' }[freshness]
-  const detailsId = `${scope}-pool-details-${pair.id}`
+  const detailsId = useId()
   const addedAt = pair.watchlist_added_at ?? pair.admitted_at ?? pair.qualified_at ?? pair.first_seen_at
   const tableAddedAt = (scope === 'pinned' ? pair.pinned_at : null) ?? addedAt
   const verification = pair.intake_pending ? 'Awaiting first quote' : candleVerificationLabels[pair.candle_verification]
@@ -631,7 +646,7 @@ const QualifiedPairRow = React.memo(function QualifiedPairRow({ pair, scope, tit
               disabled={pendingAction || (pair.intake_pending && !onAddExample)} pinned={Boolean(pair.pinned_at)}
               onPin={!pair.intake_pending && onPin && (trigger => onPin(pair, trigger, scope))}
               onRemove={!pair.intake_pending && (trigger => onDelete(pair, trigger, scope))}
-              onAddExample={onAddExample && (() => onAddExample(pair, watchlist ? 'watchlist' : 'volume'))} />
+              onAddExample={onAddExample && (() => onAddExample(pair, scope === 'unpinned' ? 'volume' : scope))} />
           </div>
         </div>
         {ageInToken && <button className="pair-age" title={`Pair age: ${row.age} · Sort ${nextAgeOrder} first`} aria-label={`Sort ${title} by age, ${nextAgeOrder} first`} data-sorted={ageSorted || undefined} onClick={() => onAgeSort()}>{row.age}{ageSorted && <span aria-hidden="true"> {ageDirection === 'asc' ? '↑' : '↓'}</span>}</button>}
@@ -660,11 +675,12 @@ function CoverageValue({ value, coverage }) {
   return <TableCell title={coveragePercent == null ? '' : `${coveragePercent}% native window coverage`}>{money(value)}</TableCell>
 }
 
-const StreamingRow = React.memo(function StreamingRow({ pair, now, selection, expanded, onExpand, pendingAction }) {
+const StreamingRow = React.memo(function StreamingRow({ pair, now, selection, expanded, onExpand, pendingAction, onAddExample }) {
   const state = (pair.streamStatus || 'waiting').replaceAll('_', ' ').toUpperCase()
   const detailsId = `streaming-pool-details-${pair.id}`
-  return <><TableRow data-selected={selection.selected.has(pair.id) || undefined}>
-    <TokenCell token={pair.symbol || '—'} contract={pair.tokenAddress} dexId={pair.dex} addedAt={pair.qualifiedAt} pair={pair} selection={selection} expanded={expanded} detailsId={detailsId} onExpand={onExpand} pendingAction={pendingAction} />
+  return <><TableRow className="screener-summary-row" data-selected={selection.selected.has(pair.id) || undefined}>
+    <TokenCell token={pair.symbol || '—'} contract={pair.tokenAddress} dexId={pair.dex} addedAt={pair.qualifiedAt} pair={pair} selection={selection} expanded={expanded} detailsId={detailsId} onExpand={onExpand} pendingAction={pendingAction}
+      onAddExample={onAddExample && (() => onAddExample({ ...pair, chain: 'solana', pair_address: pair.pairAddress }, 'streaming'))} />
     <TableCell>{dateTime(pair.qualifiedAt)}</TableCell>
     <TableCell>{age(pair.pairCreatedAt || pair.firstSeenAt, now)}</TableCell>
     <CoverageValue value={pair.volume1m} coverage={pair.coverage1m} />
@@ -677,19 +693,26 @@ const StreamingRow = React.memo(function StreamingRow({ pair, now, selection, ex
   </TableRow>{expanded && <BasicPairDetails pair={pair} streaming now={now} id={detailsId} columnCount={10} />}</>
 })
 
-function StreamingTable({ pairsByAddress, loading, pendingAction, onClear, selectionKey }) {
+function StreamingTable({ pairsByAddress, loading, pendingAction, onClear, selectionKey, onAddExample }) {
   const now = useNow()
-  const pairs = Object.values(pairsByAddress).sort((a, b) => (b.qualifiedAt || 0) - (a.qualifiedAt || 0))
-  const selection = useRowSelection(selectionKey, pairs.map(pair => pair.id))
+  const [query, setQuery] = useState('')
+  const allPairs = Object.values(pairsByAddress)
+  const term = query.trim().toLowerCase()
+  const pairs = allPairs.filter(pair => [pair.symbol, pair.name, pair.pairAddress, pair.tokenAddress]
+    .some(value => value?.toLowerCase().includes(term))).sort((a, b) => (b.qualifiedAt || 0) - (a.qualifiedAt || 0))
+  const selection = useRowSelection(`${selectionKey}:${term}`, allPairs.map(pair => pair.id))
   const [expanded, setExpanded] = useState(() => new Set())
   function toggleExpanded(id) { setExpanded(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next }) }
   return <Card className="table-panel qualified-panel streaming-panel" as="section">
-    <div className="table-title-strip table-title-strip--actions"><h2>Volume Screener Streaming</h2><ClearSelectedButton selection={selection} scope="streaming" onClear={onClear} pendingAction={pendingAction} /></div>
+    <div className="table-title-strip table-title-strip--actions"><h2>Volume Screener Streaming</h2>
+      <label className="trade-field"><span className="sr-only">Search Streaming</span>
+        <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Token, name or address" />
+      </label><ClearSelectedButton selection={selection} scope="streaming" onClear={onClear} pendingAction={pendingAction} /></div>
     <div className="table-scroll"><Table>
       <TableCaption>Helius streaming volume screener · indicative SOL/USD</TableCaption>
       <TableHeader><TableRow><TableHead><div className="token-column-heading"><SelectPageCheckbox ids={pairs.map(pair => pair.id)} selection={selection} title="Streaming" disabled={Boolean(pendingAction)} /><span>TOKEN</span></div></TableHead><TableHead>DATE / TIME ADDED</TableHead><TableHead>AGE</TableHead><TableHead>1M VOL</TableHead><TableHead>5M VOL</TableHead><TableHead>1H VOL</TableHead><TableHead>1M %</TableHead><TableHead>5M %</TableHead><TableHead>1HR %</TableHead><TableHead>STREAM</TableHead></TableRow></TableHeader>
-      <TableBody>{pairs.map(pair => <StreamingRow key={pair.pairAddress} pair={pair} now={now} selection={selection} expanded={expanded.has(pair.id)} onExpand={() => toggleExpanded(pair.id)} pendingAction={pendingAction} />)}</TableBody>
-    </Table>{!pairs.length && <div className="table-empty">{loading ? 'Connecting to streaming service…' : 'No qualified pairs are registered for streaming yet.'}</div>}</div>
+      <TableBody>{pairs.map(pair => <StreamingRow key={pair.pairAddress} pair={pair} now={now} selection={selection} expanded={expanded.has(pair.id)} onExpand={() => toggleExpanded(pair.id)} pendingAction={pendingAction} onAddExample={onAddExample} />)}</TableBody>
+    </Table>{!pairs.length && <div className="table-empty">{loading ? 'Connecting to streaming service…' : term ? 'No matching pools.' : 'No qualified pairs are registered for streaming yet.'}</div>}</div>
   </Card>
 }
 
@@ -700,7 +723,7 @@ function ScannerStatusBadge({ label, variant }) {
     <Badge variant={variant} className="static-state" tabIndex={0} aria-describedby="scanner-status-tooltip"
       onFocus={() => setDismissed(false)}
       onKeyDown={event => { if (event.key === 'Escape') setDismissed(true) }}>
-      <i aria-hidden="true" />{label}
+      <i aria-hidden="true" />{label.charAt(0) + label.slice(1).toLowerCase()}
     </Badge>
     <span id="scanner-status-tooltip" className="scanner-status-tooltip" role="tooltip">
       {FEED_STATUS_HINTS[label]}
@@ -746,20 +769,45 @@ export default function App() {
   const [layout, setLayout] = useState(() => loadWorkspaceLayout(DEFAULT_WORKSPACE_LAYOUT))
   useEffect(() => saveWorkspaceLayout(layout), [layout])
   const [showDetails, setShowDetails] = useState(false)
-  const [view, setView] = useState(() => {
+  const [{ view, tradeTarget }, setPage] = useState(readPage)
+  const [visited, setVisited] = useState(() => new Set(['workspace', readPage().view]))
+  const [collapsed, setCollapsed] = useState(() => {
     try {
-      const saved = localStorage.getItem(VIEW_STORAGE_KEY)
-      if (Object.hasOwn(SCREENER_VIEWS, saved)) return saved
+      const saved = localStorage.getItem(SIDEBAR_KEY)
+      if (saved !== null) return saved === 'true'
     } catch {}
-    return 'workspace'
+    return window.innerWidth < 900
   })
   useEffect(() => {
-    try { localStorage.setItem(VIEW_STORAGE_KEY, view) } catch {}
-  }, [view])
+    try { localStorage.setItem(SIDEBAR_KEY, String(collapsed)) } catch {}
+  }, [collapsed])
   const showWorkspace = view === 'workspace'
-  const showDiscovery = view === 'discovery'
-  const [tradeTarget, setTradeTarget] = useState(null)
+  const [exampleSource, setExampleSource] = useState(null)
+  const [ledgerFilters, setLedgerFilters] = useState(null)
   const [tradeNotice, setTradeNotice] = useState(null)
+  const pageTitle = useRef(null)
+
+  useEffect(() => {
+    function onHashChange() {
+      setPage(readPage())
+      setTradeNotice(null)
+      setActionError('')
+      setActionNotice('')
+      window.requestAnimationFrame(() => pageTitle.current?.focus({ preventScroll: true }))
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+  useEffect(() => {
+    setVisited(previous => previous.has(view) ? previous : new Set([...previous, view]))
+  }, [view])
+
+  function navigate(destination, exampleId) {
+    const hash = destination === 'workspace' ? '' : `#${destination}${exampleId ? `/${exampleId}` : ''}`
+    if (hash !== window.location.hash) {
+      window.location.hash = hash
+    }
+  }
   const addTradeExample = useStableCallback(async (pair, source) => {
     setTradeNotice({ message: `Saving ${pairName(pair)}…` })
     try {
@@ -767,7 +815,7 @@ export default function App() {
         method: 'POST', data: { chain: pair.chain, pair_address: pair.pair_address, source },
       })
       setTradeNotice({ message: created ? `${pairName(example)} saved to Trade Examples.`
-        : `${pairName(example)} is already saved.`, id: example.id })
+        : `${pairName(example)} is already saved.`, id: example.id, sourceView: view })
     } catch (error) {
       setTradeNotice({ message: error.message, error: true })
     }
@@ -1170,27 +1218,21 @@ export default function App() {
     pendingAction, onClear: clearSelected, selectionKey: watchedKey,
     onAddExample: preview ? undefined : addTradeExample,
     staleAfterSeconds: health?.market_stale_after_seconds ?? 180,
-    compact: showWorkspace,
-    actionError: showWorkspace ? undefined : actionError,
-    onNotice: showWorkspace ? setActionNotice : undefined,
   }
 
   const statusVariant = offline ? 'destructive' : preview ? 'outline' : health?.status === 'ok' ? 'success' : 'default'
 
-  return <div className={`app-shell${showWorkspace ? ' app-shell--workspace' : ''}`} data-text-size="auto">
+  return <div className="app-frame" data-collapsed={collapsed || undefined}>
+    <AppSidebar view={view} collapsed={collapsed} onToggle={() => setCollapsed(previous => !previous)}
+      onNavigate={destination => { setExampleSource(null); if (destination === 'trades') setLedgerFilters(null); navigate(destination) }} />
+    <div className={`app-shell${showWorkspace ? ' app-shell--workspace' : ''}`} data-text-size="auto">
     <Card className="topbar" as="header">
-      <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span><span>ChainIdeas</span></div>
+      <h1 ref={pageTitle} className="page-title" tabIndex={-1}>{PAGE_TITLES[view]}</h1>
       <div className="header-actions">
         <ChainSelector chains={watchedChains} options={health?.available_chains} pending={chainsPending} disabled={!preview && !health} error={chainError} onChange={changeChains} />
-        <Button variant="stone" size="sm" onClick={toggleSound} aria-pressed={soundEnabled}>SOUND {soundEnabled ? 'ON' : 'OFF'}</Button>
-        <label className="scanner-view-control">
-          <span className="sr-only">Scanner view</span>
-          <select className="rs-button rs-button--stone rs-button--sm scanner-view-select" value={view} onChange={event => { setView(event.target.value); setActionError(''); setActionNotice(''); setTradeTarget(null); setTradeNotice(null) }}>
-            {Object.entries(SCREENER_VIEWS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
+        <Button variant="stone" size="sm" onClick={toggleSound} aria-pressed={soundEnabled}><Icon name={soundEnabled ? 'sound' : 'mute'} size={14} /> Sound {soundEnabled ? 'on' : 'off'}</Button>
         <Button variant="stone" size="sm" className="details-toggle" onClick={() => setShowDetails(value => !value)} aria-expanded={showDetails} aria-controls="scanner-details">Details</Button>
-        {showWorkspace && <Button variant="stone" size="sm" onClick={() => setLayout(DEFAULT_WORKSPACE_LAYOUT)}>Reset Layout</Button>}
+        {showWorkspace && <Button variant="stone" size="sm" onClick={() => setLayout(DEFAULT_WORKSPACE_LAYOUT)}>Reset layout</Button>}
       </div>
       <div className="header-status">
         <LatestFetches preview={preview} quoteAt={health?.last_market_success} candleAt={health?.last_chart_success} />
@@ -1228,23 +1270,44 @@ export default function App() {
     <div className="screener-notice" role="status">{actionNotice}</div>
     {tradeNotice && <div className="trade-save-notice" role={tradeNotice.error ? 'alert' : 'status'}>
       <span>{tradeNotice.message}</span>
-      {tradeNotice.id && <button type="button" onClick={() => { setTradeTarget(tradeNotice.id); setView('examples'); setTradeNotice(null) }}>Open example</button>}
+      {tradeNotice.id && <button type="button" onClick={() => { setExampleSource(tradeNotice.sourceView); navigate('examples', tradeNotice.id) }}>Open example</button>}
       <button type="button" aria-label="Dismiss message" onClick={() => setTradeNotice(null)}>×</button>
     </div>}
-    <main className={`tables-layout view-${view}`}>
-      {view === 'examples' && <TradeExamples api={API} initialId={tradeTarget} preview={preview} />}
-      {showDiscovery && <div className="discovery-section"><DiscoveryHistoryTable preview={preview} onAddExample={preview ? undefined : addTradeExample} /></div>}
-      {showWorkspace && <ScannerWorkspace layout={layout} onLayoutChange={setLayout} panels={[
+    {(showWorkspace || visited.has('workspace')) && <main className="tables-layout view-workspace" hidden={!showWorkspace}>
+      <ScannerWorkspace layout={layout} onLayoutChange={setLayout} panels={[
         { id: 'volume', title: 'Volume Screener', render: moveHandle => <QualifiedScreeners {...qualifiedTableProps}
-          moveHandle={moveHandle} pairs={watchedQualified} loading={loading} onDelete={deleteQualified} onPin={pinQualified} /> },
-        { id: 'watchlist', title: 'Watchlist', render: moveHandle => <QualifiedScreeners {...qualifiedTableProps} watchlist
-          moveHandle={moveHandle} pairs={watchlistPairs ?? EMPTY_ROWS} loading={watchlistPairs === null && !offline} onDelete={deleteWatchlist} /> },
-      ]} />}
-      {view === 'volume' && <QualifiedScreeners key={`${view}-volume`} {...qualifiedTableProps}
-        pairs={watchedQualified} loading={loading} onDelete={deleteQualified} onPin={pinQualified} />}
-      {view === 'watchlist' && <QualifiedScreeners key={`${view}-watchlist`} {...qualifiedTableProps} watchlist
-        pairs={watchlistPairs ?? EMPTY_ROWS} loading={watchlistPairs === null && !offline} onDelete={deleteWatchlist} />}
-      {view === 'volume' && streamStatus?.enabled && <StreamingTable pendingAction={pendingAction} onClear={clearSelected} selectionKey={watchedKey} pairsByAddress={watchedStreaming} loading={loading && !streamStatus} />}
-    </main>
+          compact onNotice={setActionNotice} moveHandle={moveHandle} pairs={watchedQualified}
+          loading={loading} onDelete={deleteQualified} onPin={pinQualified} /> },
+        { id: 'watchlist', title: 'Watchlist', render: moveHandle => <QualifiedScreeners {...qualifiedTableProps}
+          compact onNotice={setActionNotice} watchlist moveHandle={moveHandle} pairs={watchlistPairs ?? EMPTY_ROWS}
+          loading={watchlistPairs === null && !offline} onDelete={deleteWatchlist} /> },
+      ]} />
+    </main>}
+    {(view === 'volume' || visited.has('volume')) && <main className="tables-layout view-volume" hidden={view !== 'volume'}>
+      <QualifiedScreeners {...qualifiedTableProps} actionError={actionError}
+        pairs={watchedQualified} loading={loading} onDelete={deleteQualified} onPin={pinQualified} />
+      {streamStatus?.enabled && <StreamingTable pendingAction={pendingAction} onClear={clearSelected}
+        selectionKey={watchedKey} pairsByAddress={watchedStreaming} loading={loading && !streamStatus}
+        onAddExample={preview ? undefined : addTradeExample} />}
+    </main>}
+    {(view === 'watchlist' || visited.has('watchlist')) && <main className="tables-layout view-watchlist" hidden={view !== 'watchlist'}>
+      <QualifiedScreeners {...qualifiedTableProps} actionError={actionError} watchlist
+        pairs={watchlistPairs ?? EMPTY_ROWS} loading={watchlistPairs === null && !offline} onDelete={deleteWatchlist} />
+    </main>}
+    {(view === 'discovery' || visited.has('discovery')) && <main className="tables-layout view-discovery" hidden={view !== 'discovery'}>
+      <div className="discovery-section"><DiscoveryHistoryTable preview={preview} active={view === 'discovery'}
+        onAddExample={preview ? undefined : addTradeExample} /></div>
+    </main>}
+    {view === 'examples' && <main className="tables-layout view-examples">
+      {exampleSource && <div><Button variant="stone" size="sm" onClick={() => navigate(exampleSource)}>
+        ← {PAGE_TITLES[exampleSource]}
+      </Button></div>}
+      <TradeExamples key={tradeTarget ?? 'library'} api={API} initialId={tradeTarget} preview={preview} />
+    </main>}
+    {view === 'plan' && <main className="tables-layout trading-page"><TradingPlan api={API} preview={preview} /></main>}
+    {view === 'trades' && <main className="tables-layout trading-page"><TradeLedger api={API} preview={preview} initialFilters={ledgerFilters} /></main>}
+    {view === 'analysis' && <main className="tables-layout trading-page"><TradeAnalysis api={API} preview={preview}
+      onOpenTrades={filters => { setLedgerFilters(filters); navigate('trades') }} /></main>}
+    </div>
   </div>
 }

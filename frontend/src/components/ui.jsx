@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useId, useRef } from 'react'
 
 function classes(...values) {
   return values.filter(Boolean).join(' ')
@@ -42,4 +42,20 @@ export function TableCell({ className, ...props }) {
 
 export function TableCaption({ className, ...props }) {
   return <caption className={classes('sr-only', className)} {...props} />
+}
+
+export function Dialog({ children, title, onClose, className = '' }) {
+  const ref = useRef(null)
+  const id = useId()
+  useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    dialog.querySelector('[data-dialog-focus]')?.focus()
+    return () => { if (dialog.open) dialog.close() }
+  }, [])
+  return <dialog ref={ref} className={`trade-dialog ${className}`} aria-labelledby={id}
+    onCancel={event => { event.preventDefault(); onClose() }}>
+    <header><h2 id={id}>{title}</h2><Button variant="stone" size="sm" onClick={onClose}>Close</Button></header>
+    {children}
+  </dialog>
 }
