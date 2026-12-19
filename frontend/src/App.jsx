@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ChainSelector from './components/ChainSelector.jsx'
 import LiquidityAuditReport from './components/LiquidityAuditReport.jsx'
 import ScannerWorkspace from './components/ScannerWorkspace.jsx'
+import TradeExamples from './components/TradeExamples.jsx'
+import { pairName, tradeRequest } from './tradeExamples.js'
 import { DEFAULT_WORKSPACE_LAYOUT, loadWorkspaceLayout, saveWorkspaceLayout } from './workspaceLayout.js'
 import VolumeAnalytics from './components/VolumeAnalytics.jsx'
 import { useRowSelection, AddedTimeCheckbox, RowActionsMenu, SelectPageCheckbox, ClearSelectedButton, ExpandableTokenCell, CLEAR_SCOPE_NAMES } from './components/RowInteraction.jsx'
@@ -28,7 +30,7 @@ const API = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replac
 const STREAM_WS = `${API.replace(/^http/, 'ws')}/ws/streaming`
 const PAGE_SIZE = 50
 const EMPTY_ROWS = []
-const SCREENER_VIEWS = { workspace: 'Workspace', volume: 'Volume Screener', watchlist: 'Watchlist', discovery: 'Discovery' }
+const SCREENER_VIEWS = { workspace: 'Workspace', volume: 'Volume Screener', watchlist: 'Watchlist', discovery: 'Discovery', examples: 'Trade Examples' }
 const watchlistReasons = { trending: 'Trending 24H match', survival: 'Passed the one-hour survival check',
   exceptional_volume: '$1M+ 24h volume', first_1m_volume: 'First 1m volume ≥ $50K',
   first_5m_volume: 'First 5m volume ≥ $100K', first_1h_volume: 'First 1h volume ≥ $1M', manual: 'Added manually' }
@@ -262,7 +264,7 @@ function ColumnSortButton({ column, sort, onSort }) {
   </button>
 }
 
-function DiscoveryHistoryTable({ preview }) {
+function DiscoveryHistoryTable({ preview, onAddExample }) {
   const [{ query, sort, page }, setControls] = useState(() => initialPanelState('discovery'))
   const [revision, setRevision] = useState(0)
   const [response, setResponse] = useState(null)
@@ -343,11 +345,13 @@ function DiscoveryHistoryTable({ preview }) {
         const key = `${pair.chain}/${pair.pair_address}`
         const token = pair.symbol || pair.name || pair.pair_address
         const detailsId = `history-details-${key}`
-        return <React.Fragment key={key}><TableRow>
+        return <React.Fragment key={key}><TableRow className="screener-summary-row">
           <ExpandableTokenCell className="screener-token" token={token} expanded={expanded === key} detailsId={detailsId}
             onExpand={() => setExpanded(expanded === key ? null : key)}>
             <div className="token-identity"><CopyTokenButton token={token} contract={pair.token_address} />
-              <span className="token-venue">{[pair.chain.toUpperCase(), venueName(pair.dex_id)].filter(Boolean).join(' · ')}</span></div>
+              <span className="token-venue">{[pair.chain.toUpperCase(), venueName(pair.dex_id)].filter(Boolean).join(' · ')}</span>
+              {onAddExample && <RowActionsMenu id={key} token={token} onAddExample={() => onAddExample(pair, 'discovery')} />}
+            </div>
           </ExpandableTokenCell>
           <TableCell>{discoveryTime(pair.discovered_at)}</TableCell>
           <TableCell title="Pool age at discovery">{duration(pair.pair_age)}</TableCell>
@@ -433,7 +437,7 @@ function initialPanelState(scope) {
   return { query: '', page: 1, sort }
 }
 
-const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortAt, loading, pendingAction, actionError, onClear, onDelete, onPin, onNotice, staleAfterSeconds, selectionKey, watchlist = false, compact = false, moveHandle }) {
+const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortAt, loading, pendingAction, actionError, onClear, onDelete, onPin, onAddExample, onNotice, staleAfterSeconds, selectionKey, watchlist = false, compact = false, moveHandle }) {
   const scopes = watchlist ? ['watchlist'] : compact ? ['unpinned'] : ['unpinned', 'pinned']
   const [panels, setPanels] = useState(() => Object.fromEntries(scopes.map(scope => [scope, initialPanelState(scope)])))
   const [expanded, setExpanded] = useState(() => new Set())
@@ -512,13 +516,13 @@ const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortA
         selectionKey={selectionKey}
         pairs={pairs} sortAt={sortAt} state={panels[scope]} onStateChange={updatePanel} expanded={expanded} onExpand={toggleExpanded}
         loading={loading} pendingAction={pendingAction} onClear={onClear} onDelete={removePair}
-        onPin={onPin && movePair}
+        onPin={onPin && movePair} onAddExample={onAddExample}
         staleAfterSeconds={staleAfterSeconds} />)}
     </div>
   </div>
 })
 
-const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compact, ageInToken, pairs, sortAt, state, onStateChange, expanded, onExpand, loading, pendingAction, onClear, onDelete, onPin, staleAfterSeconds, selectionKey, moveHandle }) {
+const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compact, ageInToken, pairs, sortAt, state, onStateChange, expanded, onExpand, loading, pendingAction, onClear, onDelete, onPin, onAddExample, staleAfterSeconds, selectionKey, moveHandle }) {
   const { query, sort } = state
   useEffect(() => {
     try { localStorage.setItem(`scannerSort:${scope}`, JSON.stringify(sort)) } catch {}
@@ -579,7 +583,7 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
       <TableBody>{visiblePairs.map(pair => <QualifiedPairRow key={pair.id} pair={pair}
         scope={scope} title={title} compact={compact} ageInToken={ageInToken} watchlist={watchlist}
         selected={selection.selected.has(pair.id)} isExpanded={expanded.has(pair.id)}
-        onSelect={selection.toggle} onExpand={onExpand} onDelete={onDelete} onPin={onPin}
+        onSelect={selection.toggle} onExpand={onExpand} onDelete={onDelete} onPin={onPin} onAddExample={onAddExample}
         pendingAction={Boolean(pendingAction)} staleAfterSeconds={staleAfterSeconds}
         nextAgeOrder={nextAgeOrder} ageSorted={sort.key === 'pair_age'} ageDirection={sort.direction}
         onAgeSort={sortByAge} columnCount={columns.length + 1} />)}</TableBody>
@@ -588,7 +592,7 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
 })
 
 const QualifiedPairRow = React.memo(function QualifiedPairRow({ pair, scope, title, compact, ageInToken, watchlist,
-  selected, isExpanded, onSelect, onExpand, onDelete, onPin, pendingAction,
+  selected, isExpanded, onSelect, onExpand, onDelete, onPin, onAddExample, pendingAction,
   staleAfterSeconds, nextAgeOrder, ageSorted, ageDirection, onAgeSort, columnCount }) {
   const now = useNow()
   const row = qualifiedRow(pair, now)
@@ -624,8 +628,10 @@ const QualifiedPairRow = React.memo(function QualifiedPairRow({ pair, scope, tit
               {verification && <small className="row-verification" data-state={pair.candle_verification}>{verification}</small>}
             </>}
             <RowActionsMenu id={pair.id} token={row.token}
-              disabled={Boolean(pendingAction || pair.intake_pending)} pinned={Boolean(pair.pinned_at)}
-              onPin={onPin && (trigger => onPin(pair, trigger, scope))} onRemove={trigger => onDelete(pair, trigger, scope)} />
+              disabled={pendingAction || (pair.intake_pending && !onAddExample)} pinned={Boolean(pair.pinned_at)}
+              onPin={!pair.intake_pending && onPin && (trigger => onPin(pair, trigger, scope))}
+              onRemove={!pair.intake_pending && (trigger => onDelete(pair, trigger, scope))}
+              onAddExample={onAddExample && (() => onAddExample(pair, watchlist ? 'watchlist' : 'volume'))} />
           </div>
         </div>
         {ageInToken && <button className="pair-age" title={`Pair age: ${row.age} · Sort ${nextAgeOrder} first`} aria-label={`Sort ${title} by age, ${nextAgeOrder} first`} data-sorted={ageSorted || undefined} onClick={() => onAgeSort()}>{row.age}{ageSorted && <span aria-hidden="true"> {ageDirection === 'asc' ? '↑' : '↓'}</span>}</button>}
@@ -752,6 +758,20 @@ export default function App() {
   }, [view])
   const showWorkspace = view === 'workspace'
   const showDiscovery = view === 'discovery'
+  const [tradeTarget, setTradeTarget] = useState(null)
+  const [tradeNotice, setTradeNotice] = useState(null)
+  const addTradeExample = useStableCallback(async (pair, source) => {
+    setTradeNotice({ message: `Saving ${pairName(pair)}…` })
+    try {
+      const { created, example } = await tradeRequest(API, '', {
+        method: 'POST', data: { chain: pair.chain, pair_address: pair.pair_address, source },
+      })
+      setTradeNotice({ message: created ? `${pairName(example)} saved to Trade Examples.`
+        : `${pairName(example)} is already saved.`, id: example.id })
+    } catch (error) {
+      setTradeNotice({ message: error.message, error: true })
+    }
+  })
   const showWatchlist = showWorkspace || view === 'watchlist'
   const showWatchlistRef = useRef(showWatchlist)
   const [qualifiedPairs, setQualifiedPairs] = useState(preview ? previewQualified.map((pair, index) => ({ ...pair, id: index + 1 })) : [])
@@ -1148,6 +1168,7 @@ export default function App() {
   const qualifiedTableProps = {
     sortAt,
     pendingAction, onClear: clearSelected, selectionKey: watchedKey,
+    onAddExample: preview ? undefined : addTradeExample,
     staleAfterSeconds: health?.market_stale_after_seconds ?? 180,
     compact: showWorkspace,
     actionError: showWorkspace ? undefined : actionError,
@@ -1164,7 +1185,7 @@ export default function App() {
         <Button variant="stone" size="sm" onClick={toggleSound} aria-pressed={soundEnabled}>SOUND {soundEnabled ? 'ON' : 'OFF'}</Button>
         <label className="scanner-view-control">
           <span className="sr-only">Scanner view</span>
-          <select className="rs-button rs-button--stone rs-button--sm scanner-view-select" value={view} onChange={event => { setView(event.target.value); setActionError(''); setActionNotice('') }}>
+          <select className="rs-button rs-button--stone rs-button--sm scanner-view-select" value={view} onChange={event => { setView(event.target.value); setActionError(''); setActionNotice(''); setTradeTarget(null); setTradeNotice(null) }}>
             {Object.entries(SCREENER_VIEWS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
@@ -1205,8 +1226,14 @@ export default function App() {
     {!watchedChains.length && <p className="chain-paused" role="status">No chains selected. Choose a chain above to resume watching. Your saved pools are preserved.</p>}
     {showWorkspace && actionError && <div className="table-action-error" role="alert">{actionError}</div>}
     <div className="screener-notice" role="status">{actionNotice}</div>
+    {tradeNotice && <div className="trade-save-notice" role={tradeNotice.error ? 'alert' : 'status'}>
+      <span>{tradeNotice.message}</span>
+      {tradeNotice.id && <button type="button" onClick={() => { setTradeTarget(tradeNotice.id); setView('examples'); setTradeNotice(null) }}>Open example</button>}
+      <button type="button" aria-label="Dismiss message" onClick={() => setTradeNotice(null)}>×</button>
+    </div>}
     <main className={`tables-layout view-${view}`}>
-      {showDiscovery && <div className="discovery-section"><DiscoveryHistoryTable preview={preview} /></div>}
+      {view === 'examples' && <TradeExamples api={API} initialId={tradeTarget} preview={preview} />}
+      {showDiscovery && <div className="discovery-section"><DiscoveryHistoryTable preview={preview} onAddExample={preview ? undefined : addTradeExample} /></div>}
       {showWorkspace && <ScannerWorkspace layout={layout} onLayoutChange={setLayout} panels={[
         { id: 'volume', title: 'Volume Screener', render: moveHandle => <QualifiedScreeners {...qualifiedTableProps}
           moveHandle={moveHandle} pairs={watchedQualified} loading={loading} onDelete={deleteQualified} onPin={pinQualified} /> },

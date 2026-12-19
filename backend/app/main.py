@@ -18,6 +18,7 @@ from .discovery_history import HISTORY_SORT_FIELDS, history_csv, history_page
 from .liquidity_audit import LiquidityAudits
 from .market_data.streaming import StreamingService
 from .scanner import Scanner
+from .trade_examples import TradeExamples, router as trade_examples_router
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -78,6 +79,7 @@ def create_app(config=settings):
         audits = LiquidityAudits(config, db, scanner.events, scanner.audit_quote)
         app.state.db, app.state.scanner, app.state.streaming = db, scanner, streaming
         app.state.liquidity_audits = audits
+        app.state.trade_examples = TradeExamples(db)
         try:
             await streaming.start()
             scanner.start()
@@ -95,9 +97,11 @@ def create_app(config=settings):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-        allow_methods=["GET", "DELETE", "PATCH"],
+        allow_methods=["GET", "POST", "DELETE", "PATCH"],
         allow_headers=["*"],
     )
+
+    app.include_router(trade_examples_router)
 
     def qualified_rows(compact):
         rows = app.state.db.qualified(compact=compact)

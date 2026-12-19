@@ -122,7 +122,7 @@ export function ClearSelectedButton({ selection, scope, onClear, pendingAction, 
   </>
 }
 
-export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove }) {
+export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, onAddExample }) {
   const [openAt, setOpenAt] = useState(null)
   const trigger = useRef(null)
   const popup = useRef(null)
@@ -229,9 +229,12 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove })
           </svg>
           {pinned ? 'Unpin' : 'Pin'}
         </button>}
-        <button type="button" role="menuitem" tabIndex={-1} className="row-menu-remove" onClick={event => chooseAction(event, onRemove)}>
+        {onAddExample && <button type="button" role="menuitem" tabIndex={-1} onClick={event => chooseAction(event, onAddExample)}>
+          <span aria-hidden="true">+</span>Add to Trade Examples
+        </button>}
+        {onRemove && <button type="button" role="menuitem" tabIndex={-1} className="row-menu-remove" onClick={event => chooseAction(event, onRemove)}>
           <span aria-hidden="true">×</span>Remove
-        </button>
+        </button>}
       </div>,
       document.body
     )}

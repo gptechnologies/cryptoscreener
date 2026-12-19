@@ -28,7 +28,7 @@ jobs:
       - name: Check indexed scheduling with an existing pool history
         run: |
           docker compose run --rm --no-deps -T -v "$PWD/backend/tests:/app/tests:ro" scanner \
-            python -m pytest -q -p no:cacheprovider tests/test_dynamic_market.py tests/test_jupiter.py tests/test_hosted_discovery.py
+            python -m pytest -q -p no:cacheprovider tests/test_dynamic_market.py tests/test_jupiter.py tests/test_hosted_discovery.py tests/test_trade_examples.py
       - name: Check HTTPS, login, API and browser recovery after a forced restart
         run: |
           for phase in first restart; do
