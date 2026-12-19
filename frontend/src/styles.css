@@ -1331,7 +1331,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, td:focus-visibl
 .trade-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
 .trade-example-meta { display: grid; gap: 16px; padding: 14px 16px; border-top: 1px solid #514634; }
 .trade-tag-form, .trade-saved-field, .trade-caption-row { display: flex; flex-wrap: wrap; align-items: end; gap: 7px; }
-.trade-tag-form { margin-top: 5px; }
+.trade-tags { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 14px; padding: 8px 16px 10px; border-bottom: 1px solid #514634; }
+.trade-tags .trade-tag-list { align-self: center; }
+.trade-tag-form { flex: 0 1 260px; margin: 0; }
 .trade-tag-form .trade-field { flex: 0 1 240px; }
 .trade-saved-field .trade-field, .trade-caption-row .trade-saved-field { flex: 1 1 150px; }
 .trade-caption-row { margin-top: 8px; }
@@ -1369,7 +1371,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, td:focus-visibl
   .trade-examples:not([data-mobile-detail]) .trade-detail, .trade-examples[data-mobile-detail] .trade-library { display: none; }
   .trade-detail-heading { position: static; }
   .trade-mobile-back { display: block; padding: 10px 12px 0; }
-  .trade-detail-heading, .trade-charts, .trade-example-meta { padding-inline: 12px; }
+  .trade-detail-heading, .trade-charts, .trade-example-meta, .trade-tags { padding-inline: 12px; }
   .trade-chart-preview img { max-height: 42dvh; }
 }
 

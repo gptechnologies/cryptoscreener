@@ -320,10 +320,10 @@ function ExampleDetail({ api, id, tags, onSummary, onDelete, onBack, mobileDetai
         </div>
         <a href={chartLink(example)} target="_blank" rel="noreferrer" className="dex-link">Open DEX Screener ↗</a>
       </header>
+      <Tags tags={example.tags} suggestions={tags} onChange={next => patch({ tags: next })} />
       <ScreenshotPanel api={api} example={example} initial={staged} onInitial={onConsume} mobileDetail={mobileDetail}
         busy={busy} setBusy={setBusy} onImage={image => editImage(image)} onRemove={imageId => editImage(null, imageId)} />
       <div className="trade-example-meta">
-        <Tags tags={example.tags} suggestions={tags} onChange={next => patch({ tags: next })} />
         <SavedField label="Notes" placeholder="Add context for this trade…" limit={5000} multiline saved={example.notes}
           onSave={async notes => (await patch({ notes })).notes} />
       </div>
