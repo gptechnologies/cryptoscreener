@@ -33,3 +33,23 @@ export function pairName(pair) {
 export function tagKey(value) {
   return value.trim().replace(/\s+/g, ' ').toLowerCase()
 }
+
+export function libraryRows(examples, { search, filters, collection, statusFilter, sort }) {
+  const term = tagKey(search)
+  const rows = examples.filter(example =>
+    filters.every(filter => example.tags.some(tag => tagKey(tag) === filter)) &&
+    (!collection || example.collections.includes(Number(collection))) &&
+    (statusFilter !== 'favorite' || example.favorite) && (statusFilter !== 'queue' || !example.reviewed_at) &&
+    (statusFilter !== 'reviewed' || Boolean(example.reviewed_at)) &&
+    (!term || [example.symbol, example.name, example.chain, example.dex_id, example.pair_address,
+      example.token_address, ...example.tags].some(value => value?.toLowerCase().includes(term))))
+  return rows.sort((a, b) => {
+    const delta = sort.key === 'pair' ? pairName(a).localeCompare(pairName(b), undefined, { sensitivity: 'base' })
+      : a[sort.key] - b[sort.key]
+    return (sort.asc ? delta : -delta) || b.id - a.id
+  })
+}
+
+export function selectedImage(images, id) {
+  return images.find(image => image.id === id) || images.at(-1)
+}

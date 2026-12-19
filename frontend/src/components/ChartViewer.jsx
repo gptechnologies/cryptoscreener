@@ -1,4 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { preference, writePreference, rowEditor } from '../triage.js'
+import { Tool, Popup, anchor } from './ReviewControls.jsx'
 import { fittedImage, imagePoint, limitPan, RESET_VIEW, revealPoint, zoomAt } from '../chartViewport.js'
 import { tradeRequest } from '../tradeExamples.js'
 import { Button } from './ui.jsx'
@@ -6,7 +9,8 @@ import { Button } from './ui.jsx'
 const center = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 
-export default function ChartViewer({ api, exampleId, image, title, initialComment, onPrevious, onNext, onRemove, afterImage }) {
+export default function ChartViewer({ api, exampleId, image, title, initialComment, onPrevious, onNext, onRemove, afterImage,
+  commentHost, revealComments, menuActions, positionLabel, version }) {
   const endpoint = `/${exampleId}/images/${image.id}`
   const url = `${api}/api/trade-examples${endpoint}`
   const viewer = useRef(null)
@@ -28,7 +32,13 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
   const [copied, setCopied] = useState(false)
   const [menu, setMenu] = useState(null)
   const [hover, setHover] = useState(null)
-  const markerMenu = useRef(null)
+  const draftKey = 'chainideas.chart-draft.' + image.id
+  const [feedback, setFeedback] = useState('')
+  const [reveal, setReveal] = useState(0)
+  function changeDraft(value) {
+    setDraft(value)
+    writePreference(draftKey, value)
+  }
   const notesId = useId()
   const opened = useRef(false)
   const fit = fittedImage(size, image)
@@ -58,8 +68,10 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
     apply(RESET_VIEW)
     setComments([])
     setSelected(null)
-    setDraft(null)
-    setMenu(null)
+    setDraft(preference(draftKey, null))
+    setFeedback('')
+    setMenu(previous => previous?.imageId === image.id ? previous : null)
+    pointers.current.clear()
     setHover(null)
     setMode('navigate')
     setError('')
@@ -73,11 +85,11 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
       if (!abort.signal.aborted) setComments(result.comments)
     }).catch(err => { if (!abort.signal.aborted) setError(err.message) })
     return () => abort.abort()
-  }, [api, endpoint])
+  }, [api, endpoint, version])
   useEffect(() => {
     if (!opened.current && initialComment && size.width && comments.length) {
       const target = comments.find(comment => comment.id === initialComment)
-      if (target) { opened.current = true; find(target) }
+      if (target) { opened.current = true; find(target); selectMarker(target) }
     }
   }, [comments, size.width, initialComment])
   useEffect(() => {
@@ -94,23 +106,15 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
     document.addEventListener('fullscreenchange', sync)
     return () => document.removeEventListener('fullscreenchange', sync)
   }, [])
+  useLayoutEffect(() => {
+    if (!reveal || !selected || !commentList.current) return
+    commentList.current.querySelector(`[data-comment="${selected}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [reveal, commentHost, full, selected])
   useEffect(() => {
-    if (!menu) return
-    const popup = markerMenu.current
-    if (!popup) return
-    const { width, height } = popup.getBoundingClientRect()
-    popup.style.left = `${Math.max(8, Math.min(menu.clientX, window.innerWidth - width - 8))}px`
-    popup.style.top = `${Math.max(8, Math.min(menu.clientY, window.innerHeight - height - 8))}px`
-    popup.querySelector('button')?.focus({ preventScroll: true })
-    function outside(event) { if (!markerMenu.current?.contains(event.target)) setMenu(null) }
-    function closeOnResize() { setMenu(null) }
-    window.addEventListener('pointerdown', outside)
-    window.addEventListener('resize', closeOnResize)
-    return () => {
-      window.removeEventListener('pointerdown', outside)
-      window.removeEventListener('resize', closeOnResize)
-    }
-  }, [menu])
+    if (!feedback && !copied) return
+    const timeout = setTimeout(() => { setFeedback(''); setCopied(false) }, 2200)
+    return () => clearTimeout(timeout)
+  }, [feedback, copied])
 
   function start(event) {
     if (event.button !== 0 || event.target.closest('button, form') || mode !== 'navigate') return
@@ -151,10 +155,11 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
   }
   function selectMarker(comment) {
     setSelected(comment.id)
-    commentList.current?.querySelector(`[data-comment="${comment.id}"]`)?.scrollIntoView({ block: 'nearest' })
+    if (!full) revealComments?.()
+    setReveal(value => value + 1)
   }
   function click(event) {
-    if (mode === 'navigate' || busy || event.target.closest('button, form')) return
+    if (mode === 'navigate' || draft || busy || event.target.closest('button, form')) return
     const position = imagePoint(point(event), viewRef.current, fit)
     if (!position) return
     setError('')
@@ -162,19 +167,20 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
       save({ ...current, ...position })
       return
     }
-    setDraft({ ...position, text: '' })
+    changeDraft({ ...position, text: '' })
+    setMode('navigate')
     setShow(true)
   }
   function context(event, commentId = null) {
     if (event.target.closest('form')) return
     event.preventDefault()
     const position = imagePoint(point(event), viewRef.current, fit)
-    if (commentId || position) {
+    if (commentId || position || event.target === viewport.current) {
       setMenu({ commentId, position, clientX: event.clientX, clientY: event.clientY })
       if (commentId) setSelected(commentId)
     }
   }
-  async function save(comment) {
+  async function save(comment, revealList = true) {
     if (busy || !comment.text.trim()) return
     setError('')
     setBusy(true)
@@ -182,9 +188,13 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
       const result = await tradeRequest(api, endpoint + '/comments' + (comment.id ? `/${comment.id}` : ''), {
         method: comment.id ? 'PATCH' : 'POST', data: { x: comment.x, y: comment.y, text: comment.text },
       })
-      if (busyImage.current !== image.id) return
+      const pending = preference(draftKey, null)
+      if (pending && pending.text === comment.text && pending.id === comment.id) writePreference(draftKey, null)
+      if (busyImage.current !== image.id || !viewer.current) return
       setComments(old => comment.id ? old.map(item => item.id === result.id ? result : item) : [...old, result])
-      setSelected(result.id)
+      if (revealList) selectMarker(result)
+      else setSelected(result.id)
+      setFeedback('Saved')
       setDraft(null)
       setMode('navigate')
     } catch (err) { if (busyImage.current === image.id) setError(err.message) }
@@ -198,24 +208,26 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
       if (busyImage.current !== image.id) return
       setComments(old => old.filter(item => item.id !== comment.id))
       if (selected === comment.id) setSelected(null)
-      if (draft?.id === comment.id) setDraft(null)
+      if (draft?.id === comment.id) changeDraft(null)
       setMode('navigate')
     } catch (err) { if (busyImage.current === image.id) setError(err.message) }
     finally { if (busyImage.current === image.id) setBusy(false) }
   }
   function keyboard(event) {
     if (event.key === 'Escape') {
+      if (rowEditor(event.target) && !event.target.closest('.chart-comment-form')) return
       if (menu) setMenu(null)
-      else if (draft || mode !== 'navigate') { setDraft(null); setMode('navigate') }
+      else if (draft || mode !== 'navigate') { changeDraft(null); setMode('navigate') }
       else if (full && !document.fullscreenElement) setFull(false)
       else return
       event.stopPropagation()
       return
     }
-    if (event.target !== viewport.current || event.metaKey || event.ctrlKey || event.altKey) return
+    if (rowEditor(event.target) || menu || event.target.closest('.chart-comment-list') || event.metaKey || event.ctrlKey || event.altKey) return
     if (['+', '=', '-'].includes(event.key)) { event.preventDefault(); zoom(event.key === '-' ? .8 : 1.25) }
     if (onPrevious && event.key === 'ArrowLeft') { event.preventDefault(); onPrevious() }
     if (onNext && event.key === 'ArrowRight') { event.preventDefault(); onNext() }
+    if (event.target !== viewport.current) return
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
       event.preventDefault()
       const rect = viewport.current.getBoundingClientRect()
@@ -248,27 +260,49 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
     } catch { setError('Could not copy the screenshot. Use your browser’s image controls.') }
   }
   const commentActions = comment => <>
-    <Button size="sm" disabled={busy} onClick={() => { setMenu(null); setDraft({ ...comment }); setMode('navigate') }}>Edit</Button>
-    <Button size="sm" disabled={busy} onClick={() => { setMenu(null); find(comment); setMode('move'); setDraft(null) }}>Move pin</Button>
-    <button className="trade-quiet" type="button" disabled={busy} onClick={() => { setMenu(null); remove(comment) }}>Delete comment</button>
+    <Button size="sm" disabled={busy || !!draft} onClick={() => { setMenu(null); changeDraft({ ...comment }); setMode('navigate') }}>Edit</Button>
+    <Button size="sm" disabled={busy || !!draft} onClick={() => { setMenu(null); find(comment); setMode('move'); setDraft(null) }}>Move pin</Button>
+    <button className="trade-quiet" type="button" disabled={busy || !!draft} onClick={() => { setMenu(null); remove(comment) }}>Delete comment</button>
   </>
+  const list = <div ref={commentList} className="chart-comment-list">
+    {!comments.length && <p className="review-hint">No comments yet. Select the comment tool, then click a point on the chart.</p>}
+    {comments.map((comment, index) => <article data-comment={comment.id} data-active={selected === comment.id || undefined} key={comment.id}
+      onContextMenu={event => { event.preventDefault(); setMenu({ commentId: comment.id, clientX: event.clientX, clientY: event.clientY }) }}>
+      <button className="chart-comment-text" type="button" onClick={() => find(comment)}>
+        <span>{index + 1}</span><span>{comment.text}</span>
+      </button>
+      <Tool icon="more" label={`Comment ${index + 1} actions`} aria-expanded={menu?.commentId === comment.id}
+        onClick={event => setMenu(menu?.commentId === comment.id ? null : { ...anchor(event.currentTarget), commentId: comment.id })} />
+    </article>)}
+  </div>
   return <div ref={viewer} className="chart-viewer" data-full={full || undefined} onKeyDown={keyboard}>
-    <div className="chart-tools" aria-label="Chart controls">
-      {onPrevious && <Button size="sm" aria-label="Previous screenshot" onClick={onPrevious}>←</Button>}
-      {onNext && <Button size="sm" aria-label="Next screenshot" onClick={onNext}>→</Button>}
-      <Button size="sm" aria-label="Zoom out" onClick={() => zoom(.8)} disabled={view.zoom <= 1}>−</Button>
-      <output>{Math.round(view.zoom * 100)}%</output>
-      <Button size="sm" aria-label="Zoom in" onClick={() => zoom(1.25)} disabled={view.zoom >= 12}>+</Button>
-      <Button size="sm" title="Fit image and reset zoom and pan" onClick={() => apply(RESET_VIEW)}>Fit image</Button>
-      <Button size="sm" aria-pressed={mode === 'comment'} onClick={() => {
-        setMode(mode === 'comment' ? 'navigate' : 'comment'); setDraft(null); setShow(true)
-      }}>Add comment</Button>
-      <Button size="sm" aria-pressed={show} onClick={() => { setShow(!show); setHover(null) }}>{show ? 'Hide pins' : 'Show pins'}</Button>
-      <Button size="sm" onClick={fullscreen}>{full ? 'Exit fullscreen' : 'Fullscreen'}</Button>
+    <div className="chart-tools" role="group" aria-label="Chart controls">
+      <div className="review-segment">
+        <Tool icon="minus" label="Zoom out" hint="Zoom out (−)" onClick={() => zoom(.8)} disabled={view.zoom <= 1} />
+        <output>{Math.round(view.zoom * 100)}%</output>
+        <Tool icon="plus" label="Zoom in" hint="Zoom in (+)" onClick={() => zoom(1.25)} disabled={view.zoom >= 12} />
+      </div>
+      <div className="review-segment">
+        <Tool icon="pan" label="Pan" aria-pressed={mode === 'navigate'} onClick={() => setMode('navigate')} />
+        <Tool icon="comment" label="Add comment" disabled={busy || !!draft} aria-pressed={mode === 'comment'} onClick={() => {
+          setMode(mode === 'comment' ? 'navigate' : 'comment'); setShow(true)
+        }} />
+        <Tool icon={show ? 'eye' : 'hidden'} label={show ? 'Hide pins' : 'Show pins'} onClick={() => { setShow(!show); setHover(null) }} />
+      </div>
+      {positionLabel && <div className="chart-navigation">
+        <Tool icon="collapse" label="Previous screenshot" hint="Previous screenshot (←)" onClick={onPrevious} disabled={!onPrevious} />
+        <span>{positionLabel}</span>
+        <Tool icon="expand" label="Next screenshot" hint="Next screenshot (→)" onClick={onNext} disabled={!onNext} />
+      </div>}
+      <div className="chart-window-actions">
+        <Tool icon="fit" label="Fit image" onClick={() => apply(RESET_VIEW)} />
+        <Tool icon={full ? 'restore' : 'fullscreen'} label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={fullscreen} />
+        <Tool icon="more" label="Screenshot actions" aria-expanded={!!menu} onClick={event => setMenu(menu ? null : anchor(event.currentTarget))} />
+      </div>
     </div>
     {mode !== 'navigate' && <div className="chart-mode" role="status">
-      {mode === 'move' ? 'Click a new position for this pin.' : 'Click a point on the chart to add a comment.'}
-      <Button size="sm" onClick={() => { setMode('navigate'); setDraft(null) }}>Cancel</Button>
+      {mode === 'move' ? 'Click a new position for this pin.' : 'Click a point on the chart.'}
+      <Button size="sm" onClick={() => setMode('navigate')}>Cancel</Button>
     </div>}
     <div ref={viewport} tabIndex={0} className="chart-viewport" aria-label={`Chart screenshot for ${title}`}
       aria-describedby={notesId} data-mode={mode} data-zoomed={view.zoom > 1 || undefined}
@@ -291,36 +325,37 @@ export default function ChartViewer({ api, exampleId, image, title, initialComme
         </div>)}
       </div>
     </div>
-    {afterImage}
-    {menu && <div ref={markerMenu} className="chart-menu" aria-label="Screenshot actions">
-      {activeMenuComment ? commentActions(activeMenuComment) : <>
-        {menu.position && <Button size="sm" onClick={() => {
-          setDraft({ ...menu.position, text: '' }); setShow(true); setMode('navigate'); setMenu(null)
+    {!full && afterImage?.(setMenu)}
+    {menu && <Popup at={menu} close={() => setMenu(null)} label="Screenshot actions">
+      {activeMenuComment ? <>
+        <Button size="sm" onClick={() => { find(activeMenuComment); selectMarker(activeMenuComment); setMenu(null) }}>View comment</Button>
+        {commentActions(activeMenuComment)}
+      </> : <>
+        {menu.position && !draft && <Button size="sm" onClick={() => {
+          changeDraft({ ...menu.position, text: '' }); setShow(true); setMode('navigate'); setMenu(null)
         }}>Comment here</Button>}
         <Button size="sm" onClick={copyScreenshot}>Copy image</Button>
-        <Button size="sm" onClick={() => { apply(RESET_VIEW); setMenu(null) }}>Fit image</Button>
-        <Button size="sm" onClick={() => { setMenu(null); fullscreen() }}>Fullscreen</Button>
+        <Button size="sm" onClick={() => { apply(RESET_VIEW); setMenu(null) }}>{menu.button ? 'Reset view' : 'Fit image'}</Button>
+        <Button size="sm" onClick={() => { setMenu(null); fullscreen() }}>{full ? 'Exit fullscreen' : 'Fullscreen'}</Button>
+        {menuActions?.(() => setMenu(null))}
         {onRemove && <button className="trade-quiet" type="button" onClick={() => { setMenu(null); onRemove() }}>Remove screenshot</button>}
       </>}
-      <Button size="sm" onClick={() => { setMenu(null); viewport.current.focus() }}>Close</Button>
-    </div>}
-    {draft && <form className="chart-comment-form" onSubmit={event => { event.preventDefault(); save(draft) }}>
+    </Popup>}
+    {draft && <form className="chart-comment-form" onBlur={event => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && draft.text.trim()) save(draft, false)
+    }} onSubmit={event => { event.preventDefault(); save(draft) }}>
       <label className="trade-field">{draft.id ? 'Edit chart comment' : 'Chart comment'}
-        <textarea autoFocus maxLength={3000} value={draft.text} onChange={event => setDraft({ ...draft, text: event.target.value })} />
+        <textarea autoFocus disabled={busy} maxLength={3000} value={draft.text} onChange={event => changeDraft({ ...draft, text: event.target.value })} />
       </label>
       <Button size="sm" type="submit" disabled={!draft.text.trim() || busy}>{busy ? 'Saving…' : 'Save comment'}</Button>
-      <Button size="sm" type="button" onClick={() => { setDraft(null); setMode('navigate') }}>Cancel</Button>
+      <Button size="sm" type="button" disabled={busy} onClick={() => { changeDraft(null); setMode('navigate') }}>Cancel</Button>
     </form>}
-    {copied && <p className="trade-upload-status" role="status">Screenshot copied.</p>}
-    {error && <p className="trade-error" role="alert">{error}</p>}
-    <div ref={commentList} className="chart-comment-list">
-      {comments.length > 0 && <h3>Chart comments</h3>}
-      {comments.map((comment, index) => <article data-comment={comment.id} data-active={selected === comment.id || undefined} key={comment.id}>
-        <button className="chart-comment-text" type="button" onClick={() => find(comment)}>
-          <span>{index + 1}</span><span>{comment.text}</span>
-        </button>
-        <div className="chart-comment-actions">{commentActions(comment)}</div>
-      </article>)}
-    </div>
+    {(copied || feedback || error) && <div className="review-feedback" role={error ? 'alert' : 'status'}>
+      {error || (copied ? 'Screenshot copied' : feedback)}
+      {error && <Tool icon="close" label="Dismiss error" onClick={() => setError('')} />}
+    </div>}
+    {full ? current && show && !draft && <div className="fullscreen-comment">
+      <span>{current.text}</span><Tool icon="close" label="Close comment" onClick={() => setSelected(null)} />
+    </div> : commentHost ? createPortal(list, commentHost) : !revealComments && list}
   </div>
 }

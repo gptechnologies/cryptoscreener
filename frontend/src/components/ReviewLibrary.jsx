@@ -98,13 +98,17 @@ function ComparedExample({ api, id }) {
   }, [api, id])
   if (!example) return <section aria-busy={!error}>{error || 'Loading example…'}</section>
   const active = example.images.find(image => image.id === selected) || example.images[0]
+  const index = example.images.indexOf(active)
   return <section className="compared-example">
     <h3>{pairName(example)} <small>{example.chain}</small></h3>
     {example.images.length > 1 && <label className="trade-field">Screenshot
       <select value={active.id} onChange={event => setSelected(Number(event.target.value))}>
         {example.images.map((image, index) => <option key={image.id} value={image.id}>{image.caption || `Chart ${index + 1}`}</option>)}
       </select></label>}
-    {active ? <ChartViewer api={api} exampleId={id} image={active} title={pairName(example)} />
+    {active ? <ChartViewer api={api} exampleId={id} image={active} title={pairName(example)}
+      positionLabel={example.images.length > 1 ? (index + 1) + ' / ' + example.images.length : ''}
+      onPrevious={index > 0 ? () => setSelected(example.images[index - 1].id) : undefined}
+      onNext={index + 1 < example.images.length ? () => setSelected(example.images[index + 1].id) : undefined} />
       : <p>No screenshots saved.</p>}
     {example.notes && <p className="review-notes">{example.notes}</p>}
   </section>
