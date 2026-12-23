@@ -651,7 +651,9 @@ class Scanner:
             return None
         saved = pair['status'] == 'QUALIFIED' or pair['admitted_at'] is not None
         if lane == 'candidate':
-            return None if saved or self.db.market_row_active(pair['id']) or pair['staging_removed_at'] is not None else pair
+            if self.db.market_row_active(pair['id']):
+                return None
+            return pair if self.db.active_trending(pair['id']) or (not saved and pair['staging_removed_at'] is None) else None
         if not self.db.market_row_active(pair['id']):
             return None
         return pair
@@ -684,7 +686,7 @@ class Scanner:
                 matches = [item for item in markets if item.get('pairAddress', '').lower() == current['discovery_key'].lower()]
                 market = matches[0] if len(matches) == 1 else None
             if market:
-                if lane == 'candidate' and not current['trending_only'] and self.remove_illiquid_pair(current, market):
+                if lane == 'candidate' and not current['trending_only'] and not self.db.active_trending(pair_id) and self.remove_illiquid_pair(current, market):
                     continue
                 with self.db.transaction():
                     self.db.set_metadata(pair_id, market)
@@ -701,7 +703,9 @@ class Scanner:
             if markets:
                 self.last_market_success = now_ms()
                 self.errors.pop('market', None)
-            self.events.publish('candidate_updated' if lane == 'candidate' else 'qualified_updated')
+            self.events.publish('qualified_updated')
+            if lane == 'candidate':
+                self.events.publish('candidate_updated')
 
     async def run_quote_batch(self, group, lane, refresh):
         try:
@@ -741,7 +745,10 @@ class Scanner:
                         with suppress(asyncio.TimeoutError):
                             await asyncio.wait_for(self.market_wake.wait(), timeout=.1)
                 else:
-                    groups = chain_batches(self.db.due_market(include_unresolved=True, lane=lane))
+                    due = self.db.due_market(include_unresolved=True, lane=lane)
+                    seen = {row['id'] for row in due}
+                    due.extend(row for row in self.db.due_trending_market() if row['id'] not in seen)
+                    groups = chain_batches(due)
                     for group in groups:
                         await self.run_quote_batch(group, lane, self.settings.candidate_market_refresh)
                     await asyncio.sleep(1)
@@ -814,6 +821,7 @@ class Scanner:
             "thresholds": dict(zip(STAGES, self.settings.thresholds)),
             "market_refresh_seconds": market_refresh,
             "market_stale_after_seconds": market_stale_after_seconds,
+            "trending_stale_after_seconds": max(market_stale_after_seconds, self.settings.candidate_market_refresh * 1.5),
             "market_target_seconds": self.settings.qualified_refresh,
             "discovery_interval_seconds": self.settings.discovery_interval,
             "candidate_backlog": self.db.conn.execute(

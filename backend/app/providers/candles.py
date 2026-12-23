@@ -99,7 +99,7 @@ class CandleProvider:
         return '/networks/' + self.network(pair) + '/pools/' + pair['pair_address'] + '/ohlcv/minute'
 
     async def recent_watchlist_candles(self, pair):
-        params = {'aggregate': 1, 'limit': 60, 'currency': 'usd', 'include_empty_intervals': 'true',
+        params = {'aggregate': 1, 'limit': 61 if pair.get('trending') else 60, 'currency': 'usd', 'include_empty_intervals': 'true',
                   'token': pair['token_address'] or 'base'}
         data = await self.get(self.minute_path(pair), params, 'watchlist')
         return self.decode(data)

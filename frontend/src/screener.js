@@ -11,7 +11,7 @@ export const SCREENER_COLUMNS = [
 const volumeColumns = SCREENER_COLUMNS.filter(column => !column.key.startsWith('price_change_'))
 
 export function columnsForScreener(scope) {
-  return scope === 'unpinned' ? volumeColumns : SCREENER_COLUMNS
+  return ['unpinned', 'trending'].includes(scope) ? volumeColumns : SCREENER_COLUMNS
 }
 
 const tokenCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
@@ -35,7 +35,7 @@ export function defaultSort(scope = 'unpinned') {
 }
 
 export function validSort(sort, scope = 'unpinned') {
-  const visibleMetric = scope === 'unpinned' ? volumeColumns.some(column => column.key === sort?.key) : metricSortKeys.has(sort?.key)
+  const visibleMetric = ['unpinned', 'trending'].includes(scope) ? volumeColumns.some(column => column.key === sort?.key) : metricSortKeys.has(sort?.key)
   return (visibleMetric || sort?.key === defaultSort(scope).key) && ['asc', 'desc'].includes(sort?.direction)
     ? { key: sort.key, direction: sort.direction } : defaultSort(scope)
 }
@@ -49,7 +49,7 @@ export function readPanelSort(storage, scope) {
 }
 
 export function belongsToPanel(pair, scope) {
-  return scope === 'watchlist' || Boolean(pair.pinned_at) === (scope === 'pinned')
+  return ['watchlist', 'trending'].includes(scope) || Boolean(pair.pinned_at) === (scope === 'pinned')
 }
 
 export function matchesQuery(pair, query) {

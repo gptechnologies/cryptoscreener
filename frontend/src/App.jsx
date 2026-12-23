@@ -6,7 +6,8 @@ import ScannerWorkspace from './components/ScannerWorkspace.jsx'
 import TradeExamples from './components/TradeExamples.jsx'
 import { DiscoveryTools, TriageToolbar, useTriage } from './components/DiscoveryTools.jsx'
 import { matchingAlert, pairKey as triagePairKey } from './triage.js'
-import AppSidebar, { PAGE_TITLES } from './components/AppSidebar.jsx'
+import SignalScreeners from './components/SignalScreeners.jsx'
+import AppSidebar, { TopNavigation, PAGE_TITLES } from './components/AppSidebar.jsx'
 import TradingPlan from './components/TradingPlan.jsx'
 import TradeLedger from './components/TradeLedger.jsx'
 import TradeAnalysis from './components/TradeAnalysis.jsx'
@@ -452,8 +453,8 @@ function initialPanelState(scope) {
   return { query: '', page: 1, sort }
 }
 
-const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortAt, loading, pendingAction, actionError, onClear, onDelete, onPin, onAddExample, onNotice, staleAfterSeconds, selectionKey, watchlist = false, compact = false, moveHandle }) {
-  const scopes = watchlist ? ['watchlist'] : compact ? ['unpinned'] : ['unpinned', 'pinned']
+const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortAt, loading, pendingAction, actionError, onClear, onDelete, onPin, onAddExample, onNotice, staleAfterSeconds, selectionKey, watchlist = false, trending = false, compact = false, moveHandle }) {
+  const scopes = trending ? ['trending'] : watchlist ? ['watchlist'] : compact ? ['unpinned'] : ['unpinned', 'pinned']
   const [panels, setPanels] = useState(() => Object.fromEntries(scopes.map(scope => [scope, initialPanelState(scope)])))
   const [expanded, setExpanded] = useState(() => new Set())
   const [notice, setNotice] = useState('')
@@ -510,7 +511,7 @@ const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortA
     const name = pair.symbol || pair.token || 'Pool'
     const destinationPanel = panelsRef.current[destination]
     const hiddenBySearch = destinationPanel && !matchesQuery(pair, destinationPanel.query)
-    announce(`${name} ${destination === 'pinned' ? 'pinned to Pinned Screener' : 'returned to Volume Screener'}.${compact ? ' Open Discovery → Volume Screener to see pinned pools.' : hiddenBySearch ? ' Hidden by that panel’s current search.' : ''}`)
+    announce(`${name} ${destination === 'pinned' ? 'pinned to Pinned Screener' : 'returned to New Pair Volume'}.${compact ? ' Open Discovery → Volume Screener to see pinned pools.' : hiddenBySearch ? ' Hidden by that panel’s current search.' : ''}`)
   })
   const removePair = useStableCallback(async function removePair(pair, trigger, scope) {
     const focus = focusAfterAction(trigger, scope)
@@ -527,10 +528,10 @@ const QualifiedScreeners = React.memo(function QualifiedScreeners({ pairs, sortA
     {!onNotice && <div className="screener-notice" role="status" aria-live="polite">{notice}</div>}
     <div className="qualified-screeners">
       {scopes.map(scope => <QualifiedTable key={scope} scope={scope} hidden={scope === 'pinned' && pinnedCount === 0}
-        compact={compact} ageInToken={!compact && !watchlist && pinnedCount > 0} moveHandle={moveHandle}
+        compact={compact} ageInToken={!compact && !watchlist && !trending && pinnedCount > 0} moveHandle={moveHandle}
         selectionKey={selectionKey}
         pairs={pairs} sortAt={sortAt} state={panels[scope]} onStateChange={updatePanel} expanded={expanded} onExpand={toggleExpanded}
-        loading={loading} pendingAction={pendingAction} onClear={onClear} onDelete={removePair}
+        loading={loading} pendingAction={pendingAction} onClear={onClear} onDelete={onDelete && removePair}
         onPin={onPin && movePair} onAddExample={onAddExample}
         staleAfterSeconds={staleAfterSeconds} />)}
     </div>
@@ -564,14 +565,16 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
   }, [scope, sort])
   const watchlist = scope === 'watchlist'
   const columns = columnsForScreener(scope).filter(column => !ageInToken || column.key !== 'pair_age')
-  const title = watchlist ? 'Watchlist' : scope === 'pinned' ? 'Pinned Screener' : 'Volume Screener'
+  const title = watchlist ? 'Tracked Pools' : CLEAR_SCOPE_NAMES[scope]
+  const description = scope === 'trending' ? 'Pairs under 24 hours old from Trending 24H with over $100K in 24-hour volume.'
+    : scope === 'unpinned' ? 'New pairs from the volume filters, including pairs awaiting their first quote.' : undefined
   const validIds = useMemo(() => pairs.filter(pair => !pair.intake_pending && belongsToPanel(pair, scope)).map(pair => pair.id), [pairs, scope])
   const selection = useRowSelection(`${selectionKey}:${query}`, validIds)
   const defaults = defaultSort(scope)
   const scroll = useRef(null)
   const savedScroll = useRef(0)
   // The age clock updates labels, while snapshot and control changes drive sorting.
-  const { poolCount, visiblePairs: livePairs } = useMemo(
+  const { visiblePairs: livePairs } = useMemo(
     () => selectScreener(pairs, { scope, query, pageSize: null, sort, now: Date.now(), staleAfterSeconds }),
     [pairs, scope, query, sort, staleAfterSeconds, sortAt])
   const frozen = paused?.context === context ? paused : held?.context === context ? held : null
@@ -620,12 +623,11 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
     <div className="table-title-strip table-title-strip--actions">
       <div className="screener-heading">
         {moveHandle}
-        <h2 id={titleId} tabIndex={-1}>{title}</h2>
-        <span className="table-row-count" aria-live="polite">{total === poolCount ? `${total} ${total === 1 ? 'pair' : 'pairs'}` : `${total} of ${poolCount}`}</span>
+        <h2 id={titleId} tabIndex={-1} title={description}>{title}</h2>
       </div>
       <div className="screener-search">
         <input type="search" aria-label={`Search ${title}`} value={query}
-          onChange={event => updateControls({ query: event.target.value })} placeholder="Token, name or address" />
+          onChange={event => updateControls({ query: event.target.value })} placeholder={compact ? 'Search' : 'Token, name or address'} title="Search token, name or address" />
         {query && <button type="button" className="search-clear" aria-label={`Clear ${title} search`} onClick={() => updateControls({ query: '' })}>×</button>}
       </div>
       <div className="screener-heading-actions">
@@ -633,7 +635,7 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
           {pausedHere ? 'Resume' : 'Pause'}
         </Button>
         {!!Object.keys(hiddenPairs).length && <Button variant="stone" size="sm" onClick={() => triage.showHidden(scope)}>Hidden ({Object.keys(hiddenPairs).length})</Button>}
-        {customSort && <Button variant="stone" size="sm" className="reset-sort-button" onClick={() => updateControls({ sort: defaults })}><Icon name="reset" size={12} />Reset sort</Button>}
+        {customSort && <Button variant="stone" size="sm" className="reset-sort-button" title="Reset sort" aria-label="Reset sort" onClick={() => updateControls({ sort: defaults })}><Icon name="reset" size={12} /><span>Reset sort</span></Button>}
         <ClearSelectedButton selection={selection} scope={scope} onClear={onClear} pendingAction={pendingAction} label="Clear selected" />
       </div>
     </div>
@@ -677,7 +679,7 @@ const QualifiedTable = React.memo(function QualifiedTable({ scope, hidden, compa
         staleAfterSeconds={staleAfterSeconds}
         nextAgeOrder={nextAgeOrder} ageSorted={sort.key === 'pair_age'} ageDirection={sort.direction}
         onAgeSort={sortByAge} columnCount={columns.length + 1} />)}</TableBody>
-    </Table>{!total && <div className="table-empty">{loading ? 'Loading saved pools…' : query.trim() ? 'No matching pools.' : watchlist ? 'Waiting for a pair to reach $1M in 24h volume.' : scope === 'unpinned' && pairs.length ? 'All saved pools are pinned.' : 'Waiting for pools to meet the scanner filters.'}{query.trim() && <Button variant="stone" size="sm" onClick={() => updateControls({ query: '' })}>Clear search</Button>}</div>}</div>
+    </Table>{!total && <div className="table-empty">{loading ? 'Loading saved pools…' : query.trim() ? 'No matching pools.' : watchlist ? 'Waiting for a pair to reach $1M in 24h volume.' : scope === 'trending' ? 'Waiting for trending pairs under 24 hours old with over $100K in 24h volume.' : scope === 'unpinned' && pairs.length ? 'All saved pools are pinned.' : 'Waiting for pools to meet the scanner filters.'}{query.trim() && <Button variant="stone" size="sm" onClick={() => updateControls({ query: '' })}>Clear search</Button>}</div>}</div>
   </Card>
 })
 
@@ -722,8 +724,8 @@ const QualifiedPairRow = React.memo(function QualifiedPairRow({ pair, scope, tit
               onDetails={() => onExpand(pair.id)}
               disabled={pendingAction || (pair.intake_pending && !onAddExample)} pinned={Boolean(pair.pinned_at)}
               onPin={!pair.intake_pending && onPin && (trigger => onPin(pair, trigger, scope))}
-              onRemove={!pair.intake_pending && (trigger => onDelete(pair, trigger, scope))}
-              onAddExample={onAddExample && (() => onAddExample(pair, scope === 'unpinned' ? 'volume' : scope))} />
+              onRemove={!pair.intake_pending && onDelete && (trigger => onDelete(pair, trigger, scope))}
+              onAddExample={onAddExample && (() => onAddExample(pair, scope === 'unpinned' ? 'volume' : scope === 'trending' ? 'discovery' : scope))} />
           </div>
         </div>
         {ageInToken && <button className="pair-age" title={`Pair age: ${row.age} · Sort ${nextAgeOrder} first`} aria-label={`Sort ${title} by age, ${nextAgeOrder} first`} data-sorted={ageSorted || undefined} onClick={() => onAgeSort()}>{row.age}{ageSorted && <span aria-hidden="true"> {ageDirection === 'asc' ? '↑' : '↓'}</span>}</button>}
@@ -737,7 +739,7 @@ const QualifiedPairRow = React.memo(function QualifiedPairRow({ pair, scope, tit
         {(!compact || compactQuoteLabel) && <small className={`freshness-note ${freshness !== 'current' ? 'freshness-note--old' : ''}`}>{compact ? compactQuoteLabel : quoteLabel}</small>}
       </QualifiedMoneyCell>
       <QualifiedMoneyCell value={pair.liquidity_usd} formatted={row.liq} compact={compact} quoteClass={quoteClass} quoteDetail={quoteDetail} />
-      {scope !== 'unpinned' && [pair.price_change_5m, pair.price_change_1h].map((value, index) => <TableCell key={index}
+      {!['unpinned', 'trending'].includes(scope) && [pair.price_change_5m, pair.price_change_1h].map((value, index) => <TableCell key={index}
         title={quoteDetail} className={`screener-metric ${quoteClass} ${value > 0 ? 'up' : value < 0 ? 'down' : ''}`}>
         <CompactValue short={compactChange(value)} compact={compact} full={fullChange(value)} />
       </TableCell>)}
@@ -781,7 +783,7 @@ function StreamingTable({ pairsByAddress, loading, pendingAction, onClear, selec
   const [expanded, setExpanded] = useState(() => new Set())
   function toggleExpanded(id) { setExpanded(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next }) }
   return <Card className="table-panel qualified-panel streaming-panel" as="section">
-    <div className="table-title-strip table-title-strip--actions"><h2>Volume Screener Streaming</h2>
+    <div className="table-title-strip table-title-strip--actions"><h2>Live Volume Stream</h2>
       <label className="trade-field"><span className="sr-only">Search Streaming</span>
         <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Token, name or address" />
       </label><ClearSelectedButton selection={selection} scope="streaming" onClear={onClear} pendingAction={pendingAction} /></div>
@@ -793,19 +795,19 @@ function StreamingTable({ pairsByAddress, loading, pendingAction, onClear, selec
   </Card>
 }
 
-function ScannerStatusBadge({ label, variant }) {
+function ScannerStatusBadge({ label, variant, expanded, onClick }) {
   const [dismissed, setDismissed] = useState(false)
-  return <span className="scanner-status-hint" data-dismissed={dismissed || undefined}
-    onPointerEnter={() => setDismissed(false)}>
-    <Badge variant={variant} className="static-state" tabIndex={0} aria-describedby="scanner-status-tooltip"
-      onFocus={() => setDismissed(false)}
-      onKeyDown={event => { if (event.key === 'Escape') setDismissed(true) }}>
+  return <button type="button" className="scanner-status-hint feed-details" data-dismissed={dismissed || undefined}
+    aria-label={`${label} · Scanner details`} aria-describedby="scanner-status-tooltip" aria-expanded={expanded}
+    aria-controls="scanner-details" onClick={onClick} onPointerEnter={() => setDismissed(false)}
+    onFocus={() => setDismissed(false)} onKeyDown={event => { if (event.key === 'Escape') setDismissed(true) }}>
+    <Badge variant={variant} className="static-state">
       <i aria-hidden="true" />{label.charAt(0) + label.slice(1).toLowerCase()}
     </Badge>
     <span id="scanner-status-tooltip" className="scanner-status-tooltip" role="tooltip">
       {FEED_STATUS_HINTS[label]}
     </span>
-  </span>
+  </button>
 }
 
 function DiscoveryViewStatus({ label, view, serverTime }) {
@@ -898,11 +900,15 @@ export default function App() {
       setTradeNotice({ message: error.message, error: true })
     }
   })
-  const showWatchlist = showWorkspace || view === 'watchlist'
-  const showWatchlistRef = useRef(showWatchlist)
   const [qualifiedPairs, setQualifiedPairs] = useState(preview ? previewQualified.map((pair, index) => ({ ...pair, id: index + 1 })) : [])
+  const [trendingPairs, setTrendingPairs] = useState(() => preview ? previewQualified.slice(2).map((pair, index) => ({
+    ...pair, price_usd: .001, vwap: [.00095, .0011, .0008, .00087][index], vwap_at: Date.now() - 60000,
+    vwap_minutes: (index + 3) * 10, volume_m5: [22500, 5400, 8400, 17500][index], volume_h1: 49000,
+    volume_h24: 250000 + 35000 * index, first_trending_at: pair.qualified_at,
+  })) : [])
+  const [hiddenTrending, setHiddenTrending] = useState(() => new Set())
   const [watchlistPairs, setWatchlistPairs] = useState(() => preview ? previewQualified.slice(0, 2).map((pair, index) => ({
-    ...pair, watchlist_added_at: pair.qualified_at, watchlist_reason: index ? 'survival' : 'trending',
+    ...pair, watchlist_added_at: pair.qualified_at, watchlist_reason: 'manual', source_pair_id: pair.id, volume_h24: 1240000 + index * 326500, liquidity_usd: 45700 + index * 300,
     first_trending_at: index ? null : pair.qualified_at, last_trending_at: index ? null : pair.qualified_at,
     volume_h1: 125000,
   })) : null)
@@ -1024,8 +1030,7 @@ export default function App() {
         const timeout = window.setTimeout(() => controller.abort(), 10000)
         let snapshot
         try {
-          const suffix = showWatchlistRef.current ? '?include_watchlist=true' : ''
-          const response = await fetch(`${API}/api/snapshot${suffix}`, { cache: 'no-store', signal: controller.signal })
+          const response = await fetch(`${API}/api/snapshot?include_watchlist=true`, { cache: 'no-store', signal: controller.signal })
           if (!response.ok) throw new Error('Scanner API unavailable')
           snapshot = await response.json()
         } finally { window.clearTimeout(timeout) }
@@ -1039,6 +1044,7 @@ export default function App() {
             priorQualified.current = ids
             setSortAt(Date.now())
             setQualifiedPairs(current => reconcileRows(current, qualified.pairs.concat(snapshot.pending_sightings || EMPTY_ROWS)))
+            setTrendingPairs(current => reconcileRows(current, snapshot.trending || EMPTY_ROWS))
             if (snapshot.watchlist) setWatchlistPairs(current => reconcileRows(current, snapshot.watchlist))
           }
           if (!chainMutationPending.current && chainsEpoch === chainRefreshEpoch.current) {
@@ -1086,7 +1092,7 @@ export default function App() {
       const topics = message.topics || []
       if (topics.includes('chains_updated')) priorQualified.current = null
       if (topics.includes('health')) refreshHealth()
-      const analyticsUpdated = showWatchlistRef.current && topics.includes('watchlist_analytics_updated')
+      const analyticsUpdated = topics.includes('watchlist_analytics_updated')
       if (message.type !== 'snapshot' && !analyticsUpdated && !topics.some(topic => topic.startsWith('qualified'))) return
       if (message.type === 'snapshot' && running) return
       if (debounce) return
@@ -1109,12 +1115,6 @@ export default function App() {
       window.clearInterval(fallback)
     }
   }, [preview])
-
-  useEffect(() => {
-    const wasShowingWatchlist = showWatchlistRef.current
-    showWatchlistRef.current = showWatchlist
-    if (showWatchlist && !wasShowingWatchlist && !preview) window.dispatchEvent(new Event('scanner:refresh'))
-  }, [showWatchlist, preview])
 
   async function mutateQualified(action, path, method, body, applyResult) {
     if (mutationPending.current) return
@@ -1290,6 +1290,14 @@ export default function App() {
   const feed = !watchedChains.length ? { label: 'NO CHAINS SELECTED', detail: 'Select a chain to resume watching.' }
     : feedStatus(health, { offline, preview })
   const watchedQualified = useMemo(() => qualifiedPairs.filter(pair => watchedChains.includes(pair.chain || 'solana')), [qualifiedPairs, watchedKey])
+  const tracked = (watchlistPairs ?? EMPTY_ROWS).filter(pair => watchedChains.includes(pair.chain))
+  const manualPairs = tracked.filter(pair => pair.watchlist_reason === 'manual')
+  const visibleTrending = trendingPairs.filter(pair => watchedChains.includes(pair.chain) && !hiddenTrending.has(pair.id) && pair.pair_created_at > sortAt - 86400000)
+  const trendingStale = health?.trending_stale_after_seconds ?? health?.market_stale_after_seconds ?? 180
+  const clearTrending = async (_scope, ids) => {
+    setHiddenTrending(current => new Set([...current, ...ids]))
+    return { deleted_ids: ids, skipped_ids: [] }
+  }
   const watchedStreaming = watchedChains.includes('solana') ? streamingPairs : {}
   const qualifiedTableProps = {
     sortAt,
@@ -1307,21 +1315,23 @@ export default function App() {
       navigate('examples', target.id)
     }}>
     <div className="app-frame" data-collapsed={collapsed || undefined}>
-    <AppSidebar view={view} collapsed={collapsed} onToggle={() => setCollapsed(previous => !previous)}
-      onNavigate={destination => { setReviewTarget(null); setExampleSource(null); if (destination === 'trades') setLedgerFilters(null); navigate(destination) }} />
-    <div className={`app-shell${showWorkspace ? ' app-shell--workspace' : ''}`} data-text-size="auto">
-    <Card className="topbar" as="header">
-      <h1 ref={pageTitle} className="page-title" tabIndex={-1}>{PAGE_TITLES[view]}</h1>
-      <div className="header-actions">
+    <AppSidebar key={watchedKey} collapsed={collapsed} onToggle={() => setCollapsed(previous => !previous)}
+      rows={manualPairs} loading={watchlistPairs === null && !offline} onClear={clearSelected}
+      pendingAction={pendingAction} staleAfterSeconds={qualifiedTableProps.staleAfterSeconds}>
         <TriageToolbar />
         <ChainSelector chains={watchedChains} options={health?.available_chains} pending={chainsPending} disabled={!preview && !health} error={chainError} onChange={changeChains} />
         <Button variant="stone" size="sm" onClick={toggleSound} aria-pressed={soundEnabled}><Icon name={soundEnabled ? 'sound' : 'mute'} size={14} /> Sound {soundEnabled ? 'on' : 'off'}</Button>
-        <Button variant="stone" size="sm" className="details-toggle" onClick={() => setShowDetails(value => !value)} aria-expanded={showDetails} aria-controls="scanner-details">Details</Button>
-        {showWorkspace && <Button variant="stone" size="sm" onClick={() => setLayout(DEFAULT_WORKSPACE_LAYOUT)}>Reset layout</Button>}
-      </div>
+        {showWorkspace && <Button variant="ghost" size="sm" className="rail-reset" onClick={() => setLayout(DEFAULT_WORKSPACE_LAYOUT)}><Icon name="reset" size={13} />Reset layout</Button>}
+    </AppSidebar>
+    <div className={`app-shell${showWorkspace ? ' app-shell--workspace' : ''}`} data-text-size="auto">
+    <Card className="topbar" as="header">
+      <h1 ref={pageTitle} className="page-title" tabIndex={-1}>{PAGE_TITLES[view]}</h1>
+      <TopNavigation view={view}
+        onNavigate={destination => { setReviewTarget(null); setExampleSource(null); if (destination === 'trades') setLedgerFilters(null); navigate(destination) }} />
       <div className="header-status">
         <LatestFetches preview={preview} quoteAt={health?.last_market_success} candleAt={health?.last_chart_success} />
-        <ScannerStatusBadge label={feed.label} variant={statusVariant} />
+        <ScannerStatusBadge label={feed.label} variant={statusVariant} expanded={showDetails}
+          onClick={() => setShowDetails(value => !value)} />
       </div>
     </Card>
     <section id="scanner-details" aria-label="Scanner details" hidden={!showDetails}>
@@ -1350,8 +1360,8 @@ export default function App() {
     {(!!health?.market_unavailable_count || !!health?.unverified_count) && <div className="scanner-summary">{health?.market_unavailable_count || 0} saved pools have no current API quote · {health?.unverified_count || 0} pools could not be verified from available first-candle history.</div>}
     {!!health?.candidate_backlog && feed.label !== 'CANDLES DELAYED' && <div className="feed-warning">{health.candidate_backlog} candidates queued more than 30 seconds. Feed limits can delay qualification.</div>}
     </section>
-    {!watchedChains.length && <p className="chain-paused" role="status">No chains selected. Choose a chain above to resume watching. Your saved pools are preserved.</p>}
-    {showWorkspace && actionError && <div className="table-action-error" role="alert">{actionError}</div>}
+    {!watchedChains.length && <p className="chain-paused" role="status">No chains selected. Choose a chain in the sidebar to resume watching. Your saved pools are preserved.</p>}
+    {!['volume', 'watchlist'].includes(view) && actionError && <div className="table-action-error" role="alert">{actionError}</div>}
     <div className="screener-notice" role="status">{actionNotice}</div>
     {tradeNotice && <div className="trade-save-notice" role={tradeNotice.error ? 'alert' : 'status'}>
       <span>{tradeNotice.message}</span>
@@ -1360,17 +1370,20 @@ export default function App() {
     </div>}
     {(showWorkspace || visited.has('workspace')) && <main className="tables-layout view-workspace" hidden={!showWorkspace}>
       <ScannerWorkspace layout={layout} onLayoutChange={setLayout} panels={[
-        { id: 'volume', title: 'Volume Screener', render: moveHandle => <QualifiedScreeners {...qualifiedTableProps}
+        { id: 'volume', title: CLEAR_SCOPE_NAMES.unpinned, render: moveHandle => <div className="volume-stack"><QualifiedScreeners {...qualifiedTableProps}
           compact onNotice={setActionNotice} moveHandle={moveHandle} pairs={watchedQualified}
-          loading={loading} onDelete={deleteQualified} onPin={pinQualified} /> },
-        { id: 'watchlist', title: 'Watchlist', render: moveHandle => <QualifiedScreeners {...qualifiedTableProps}
-          compact onNotice={setActionNotice} watchlist moveHandle={moveHandle} pairs={watchlistPairs ?? EMPTY_ROWS}
-          loading={watchlistPairs === null && !offline} onDelete={deleteWatchlist} /> },
+          loading={loading} onDelete={deleteQualified} onPin={pinQualified} />
+          <QualifiedScreeners {...qualifiedTableProps} trending compact onNotice={setActionNotice} pairs={visibleTrending}
+            onClear={clearTrending} staleAfterSeconds={trendingStale} loading={loading} /></div> },
+        { id: 'watchlist', title: 'Signal screeners', render: moveHandle => <SignalScreeners
+          moveHandle={moveHandle} trendingStale={trendingStale} trending={visibleTrending} qualified={watchedQualified} tracked={tracked}
+          loading={loading} offline={offline} pendingAction={pendingAction} staleAfterSeconds={qualifiedTableProps.staleAfterSeconds} /> },
       ]} />
     </main>}
     {(view === 'volume' || visited.has('volume')) && <main className="tables-layout view-volume" hidden={view !== 'volume'}>
       <QualifiedScreeners {...qualifiedTableProps} actionError={actionError}
         pairs={watchedQualified} loading={loading} onDelete={deleteQualified} onPin={pinQualified} />
+      <QualifiedScreeners {...qualifiedTableProps} trending pairs={visibleTrending} onClear={clearTrending} staleAfterSeconds={trendingStale} loading={loading} />
       {streamStatus?.enabled && <StreamingTable pendingAction={pendingAction} onClear={clearSelected}
         selectionKey={watchedKey} pairsByAddress={watchedStreaming} loading={loading && !streamStatus}
         onAddExample={preview ? undefined : addTradeExample} />}

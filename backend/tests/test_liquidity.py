@@ -53,7 +53,7 @@ def test_market_refresh_removes_illiquid_staging_pair_but_preserves_pinned_and_h
         called = asyncio.Event()
         async def pairs(*args):
             called.set()
-            return [market(19_999.99)]
+            return [market(4_999.99)]
         scanner.api.pairs = pairs
         task = asyncio.create_task(scanner.market_loop())
         try:
@@ -62,7 +62,7 @@ def test_market_refresh_removes_illiquid_staging_pair_but_preserves_pinned_and_h
             assert bool(db.qualified()) == pinned
             assert bool(db.screener_market_rows()) == pinned
             history = db.conn.execute('SELECT * FROM discovery_history').fetchone()
-            assert history['screener_removal_reason'] == (None if pinned else 'liquidity_below_20000')
+            assert history['screener_removal_reason'] == (None if pinned else 'liquidity_below_5000')
             assert bool(history['screener_removed_at']) != pinned
             assert 'qualified_updated' in [events.get_nowait() for _ in range(events.qsize())]
         finally:

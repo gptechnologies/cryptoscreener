@@ -150,3 +150,24 @@ def test_watchlist_api_removal_is_independent_of_volume_screener(tmp_path, monke
         snapshot = client.get('/api/snapshot?include_watchlist=true').json()
         assert snapshot['watchlist'] == []
         assert snapshot['qualified'][0]['id'] == pair_id
+
+
+def test_trending_screener_filters_and_refreshes_after_staging(monkeypatch):
+    timestamp = NOW
+    monkeypatch.setattr('app.db.now_ms', lambda: timestamp)
+    db = Database()
+    quote = market(NOW - 60_000)
+    quote['volume']['h24'] = 100_000
+    db.observe(TRENDING_24H, 'solana/' + POOL, 'TEST', 100)
+    observation = db.due_observations(trending=True)[0]
+    pair_id = db.resolve_trending(observation, POOL, quote['pairCreatedAt'], quote, 0)
+    assert db.trending_screener() == []
+    quote['volume']['h24'] = 100_001
+    db.set_market(pair_id, quote, 0)
+    assert [row['id'] for row in db.trending_screener()] == [pair_id]
+    db.conn.execute("UPDATE pairs SET status='FAILED', staging_removed_at=? WHERE id=?", (NOW, pair_id))
+    assert [row['id'] for row in db.due_trending_market()] == [pair_id]
+    timestamp = quote['pairCreatedAt'] + TRENDING_MAX_AGE_MS
+    assert db.trending_screener() == []
+    assert db.due_trending_market() == []
+    db.close()

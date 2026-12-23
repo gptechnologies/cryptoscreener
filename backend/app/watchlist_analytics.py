@@ -1,4 +1,4 @@
-"""Low-priority collection and analytics for completed Watchlist volume candles."""
+"""Low-priority collection and analytics for completed Watchlist and Trending candles."""
 
 import asyncio
 from collections import defaultdict
@@ -6,7 +6,7 @@ import json
 import logging
 from statistics import fmean, median, pstdev
 
-from .db import now_ms
+from .db import TRENDING_FILTER, TRENDING_MAX_AGE_MS, now_ms
 from .dexscreener import valid_pool
 from .providers.budget import Deferred
 from .providers.candles import CandleProvider
@@ -61,6 +61,26 @@ def volume_metrics(rows):
     }
 
 
+def rolling_vwap(rows, created_at):
+    """Estimate base units from USD turnover and each minute's typical price."""
+    if not rows:
+        return None, 0
+    length = min(60, 1 + (rows[0][0] - created_at // MINUTE * MINUTE) // MINUTE) if created_at else 60
+    if length <= 0 or len(rows) < length:
+        return None, 0
+    dollars = units = 0
+    for i, (stamp, volume, _, high, low, close) in enumerate(rows[:length]):
+        if stamp != rows[0][0] - i * MINUTE:
+            return None, 0
+        if not volume:
+            continue
+        if min(high, low, close) <= 0:
+            return None, 0
+        dollars += volume
+        units += volume / ((high + low + close) / 3)
+    return (dollars / units, length) if units else (None, 0)
+
+
 class WatchlistAnalytics:
     def __init__(self, scanner):
         self.scanner = scanner
@@ -89,15 +109,28 @@ class WatchlistAnalytics:
         }
 
     def due_rows(self, current):
-        rows = self.db.conn.execute("""SELECT w.id, w.chain, w.pair_address,
-            COALESCE(p.token_address, json_extract(w.snapshot, '$.token_address')) AS token_address,
-            COALESCE(p.pair_created_at, json_extract(w.snapshot, '$.pair_created_at')) AS pair_created_at,
-            a.refreshed_at
-            FROM watchlist w LEFT JOIN pairs p USING(chain, pair_address)
-            LEFT JOIN watchlist_volume_analytics a ON a.chain=w.chain AND a.pool_address=w.pair_address
+        # Negative keys keep trending work distinct from watchlist IDs. One request
+        # covers both memberships. Give active trends a head start on the queue.
+        rows = self.db.conn.execute(f"""WITH trends AS (
+            SELECT p.id,p.chain,p.pair_address,p.token_address,p.pair_created_at
+            FROM trending_pools t JOIN pairs p USING(chain,pair_address)
+            JOIN qualified_market_snapshot m ON m.pair_id=p.id
+            WHERE p.chain='solana' AND p.identity_verified=1 AND {TRENDING_FILTER}
+        ), targets AS (
+            SELECT -id AS id,chain,pair_address,token_address,pair_created_at,1 AS trending FROM trends
+            UNION ALL
+            SELECT w.id,w.chain,w.pair_address,
+                COALESCE(p.token_address,json_extract(w.snapshot, '$.token_address')),
+                COALESCE(p.pair_created_at,json_extract(w.snapshot, '$.pair_created_at')),0
+            FROM watchlist w LEFT JOIN pairs p USING(chain,pair_address)
             WHERE w.chain='solana' AND w.removed_at IS NULL
-            AND (a.refreshed_at IS NULL OR a.refreshed_at<=?)
-            ORDER BY a.refreshed_at, w.added_at, w.id""", (current - MINUTE,))
+                AND w.pair_address NOT IN (SELECT pair_address FROM trends)
+        )
+        SELECT x.*,a.refreshed_at FROM targets x LEFT JOIN watchlist_volume_analytics a
+            ON a.chain=x.chain AND a.pool_address=x.pair_address
+        WHERE a.refreshed_at IS NULL OR a.refreshed_at<=?
+        ORDER BY a.refreshed_at IS NOT NULL, COALESCE(a.refreshed_at, 0)-x.trending*?, x.id""",
+            (current - TRENDING_MAX_AGE_MS, current, current - MINUTE, 5 * MINUTE))
         return [dict(row) for row in rows]
 
     def save(self, pair, bars, source, requested_at, retrieved_at):
@@ -111,8 +144,13 @@ class WatchlistAnalytics:
             return False
         key = pair['chain'], pair['pair_address']
         with self.db.transaction():
-            if not self.db.is_chain_watched(pair['chain']) or not self.db.conn.execute('''SELECT 1 FROM watchlist
-                    WHERE id=? AND chain=? AND pair_address=? AND removed_at IS NULL''', (pair['id'], *key)).fetchone():
+            if not self.db.is_chain_watched(pair['chain']):
+                return False
+            if pair.get('trending'):
+                if not self.db.active_trending(-pair['id']):
+                    return False
+            elif not self.db.conn.execute("""SELECT 1 FROM watchlist
+                    WHERE id=? AND chain=? AND pair_address=? AND removed_at IS NULL""", (pair['id'], *key)).fetchone():
                 return False
             self.db.conn.executemany("""INSERT INTO watchlist_candles VALUES (?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(chain,pool_address,candle_at) DO UPDATE SET open_usd=excluded.open_usd,
@@ -121,9 +159,10 @@ class WatchlistAnalytics:
                 WHERE excluded.retrieved_at >= watchlist_candles.retrieved_at""",
                 ((*key, bar.timestamp_ms, bar.open_usd, bar.high_usd, bar.low_usd, bar.close_usd,
                   bar.volume_usd, source, retrieved_at) for bar in complete))
-            rows = self.db.conn.execute("""SELECT candle_at, volume_usd, source FROM watchlist_candles
-                WHERE chain=? AND pool_address=? ORDER BY candle_at DESC LIMIT 30""", key).fetchall()
-            payload = {'refreshed_at': retrieved_at, 'latest_candle_at': rows[0][0],
+            rows = self.db.conn.execute("""SELECT candle_at, volume_usd, source, high_usd, low_usd, close_usd FROM watchlist_candles
+                WHERE chain=? AND pool_address=? ORDER BY candle_at DESC LIMIT 60""", key).fetchall()
+            vwap, minutes = rolling_vwap(rows, created_at)
+            payload = {'vwap': vwap, 'vwap_minutes': minutes, 'refreshed_at': retrieved_at, 'latest_candle_at': rows[0][0],
                        'sources': sorted({row['source'] for row in rows}), 'metrics': volume_metrics([(row[0], row[1]) for row in rows])}
             changed = self.db.conn.execute("""INSERT INTO watchlist_volume_analytics VALUES (?,?,?,?)
                 ON CONFLICT(chain,pool_address) DO UPDATE SET refreshed_at=excluded.refreshed_at, payload=excluded.payload
@@ -141,7 +180,7 @@ class WatchlistAnalytics:
         if existing is not None and existing >= latest:
             return None
         created_at = pair['pair_created_at']
-        pool_start = created_at // MINUTE * MINUTE if created_at else latest - 29 * MINUTE
+        pool_start = created_at // MINUTE * MINUTE if created_at else latest - 59 * MINUTE
         provider = self.core_candles
         prefix = provider.provider + ':' + provider.minute_path(pair) + '?'
         for key, payload, expires in self.db.conn.execute("""SELECT key,payload,expires FROM candle_cache
@@ -159,7 +198,7 @@ class WatchlistAnalytics:
             bars = provider.decode(json.loads(payload))
             completed = {bar.timestamp_ms for bar in bars if bar.timestamp_ms + MINUTE <= requested_at}
             if latest >= pool_start and all(bucket in completed for bucket in
-                    range(max(pool_start, latest - 29 * MINUTE), latest + 1, MINUTE)):
+                    range(max(pool_start, latest - 59 * MINUTE), latest + 1, MINUTE)):
                 return bars, provider.candle_source, requested_at, retrieved_at
         return None
 

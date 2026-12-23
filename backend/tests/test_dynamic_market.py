@@ -46,8 +46,8 @@ def test_inactive_history_does_not_expand_market_or_staging_scans():
         db.close()
 
 
-@pytest.mark.parametrize('liquidity', [20_000, 19_999, None])
-def test_24h_volume_promotes_at_threshold_without_liquidity_gate(monkeypatch, liquidity):
+@pytest.mark.parametrize('liquidity', [5_000, 19_999])
+def test_24h_volume_promotes_at_liquidity_threshold(monkeypatch, liquidity):
     monkeypatch.setattr('app.db.now_ms', lambda: NOW)
     db = Database()
     try:
@@ -74,6 +74,19 @@ def test_24h_volume_promotes_at_threshold_without_liquidity_gate(monkeypatch, li
         db.close()
 
 
+@pytest.mark.parametrize('liquidity', [4_999, None])
+def test_24h_volume_requires_confirmed_liquidity(monkeypatch, liquidity):
+    monkeypatch.setattr('app.db.now_ms', lambda: NOW)
+    db = Database()
+    try:
+        pair_id = admit(db, market(NOW - 120_000))
+        db.set_market(pair_id, market(NOW - 120_000, liquidity, volume=WATCHLIST_VOLUME_USD), 0)
+        assert not db.watchlist_rows()
+        assert bool(db.qualified()) == (liquidity is None)
+    finally:
+        db.close()
+
+
 def test_liquidity_drop_removes_both_overlapping_memberships_and_missing_does_not_remove(monkeypatch):
     monkeypatch.setattr('app.db.now_ms', lambda: NOW)
     db = Database()
@@ -84,12 +97,12 @@ def test_liquidity_drop_removes_both_overlapping_memberships_and_missing_does_no
             db._add_watchlist(pair_id, 'manual')
         assert not db.set_market(pair_id, market(created, liquidity=None), 0)
         assert db.qualified() and db.watchlist_rows()
-        assert db.set_market(pair_id, market(created, liquidity=19_999), 0)
+        assert db.set_market(pair_id, market(created, liquidity=4_999), 0)
         assert not db.qualified()
         assert not db.watchlist_rows() and not db.screener_market_rows()
         saved = db.conn.execute('SELECT removed_at, removal_reason FROM watchlist').fetchone()
-        assert tuple(saved) == (NOW, 'liquidity_below_20000')
-        assert db.conn.execute('SELECT liquidity_usd FROM qualified_market_snapshot').fetchone()[0] == 19_999
+        assert tuple(saved) == (NOW, 'liquidity_below_5000')
+        assert db.conn.execute('SELECT liquidity_usd FROM qualified_market_snapshot').fetchone()[0] == 4_999
     finally:
         db.close()
 
@@ -108,11 +121,11 @@ def test_watchlist_rechecks_existing_pools_and_removes_on_confirmed_zero(monkeyp
             def update(quote):
                 db.set_watchlist_market(db.watchlist_market_rows()[0], quote, 0)
         else:
-            db.set_market(pair_id, market(created, liquidity=0, volume=WATCHLIST_VOLUME_USD), 0)
+            db.set_market(pair_id, market(created, liquidity=5_000, volume=WATCHLIST_VOLUME_USD), 0)
             def update(quote):
                 db.set_market(pair_id, quote, 0)
         assert db.watchlist_rows()
-        for reading in (None, False, 20_000):
+        for reading in (None, False, 5_000, 19_999):
             update(market(created, liquidity=reading, volume=WATCHLIST_VOLUME_USD))
             assert db.watchlist_rows()
         update(market(created, liquidity=0, volume=WATCHLIST_VOLUME_USD))

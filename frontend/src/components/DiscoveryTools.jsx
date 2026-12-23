@@ -100,8 +100,8 @@ export function DiscoveryTools({ api, rows, staleAfterSeconds, offline, preview,
     viewPair(pair)
     window.open(externalChart(pair), '_blank', 'noopener,noreferrer')
   }, [viewPair])
-  const copy = useCallback(async value => {
-    try { await navigator.clipboard.writeText(value); notify('Address copied.') }
+  const copy = useCallback(async (value, label = 'Address') => {
+    try { await navigator.clipboard.writeText(value); notify(`${label} copied.`) }
     catch { notify('Could not copy the address.', null, true) }
   }, [notify])
   const update = useCallback(async (path, data, method) => {
@@ -115,7 +115,7 @@ export function DiscoveryTools({ api, rows, staleAfterSeconds, offline, preview,
     const key = pairKey(pair)
     if (requests.current.has(key)) return
     requests.current.add(key)
-    try { await update(`/api/qualified/${pair.id}/watchlist`, {}, 'POST'); notify(`${pairName(pair)} is on the Watchlist.`) }
+    try { await update(`/api/qualified/${pair.source_pair_id ?? pair.id}/watchlist`, {}, 'POST'); notify(`${pairName(pair)} is on the Watchlist.`) }
     catch (err) { notify(err.message, null, true) }
     finally { requests.current.delete(key) }
   }, [notify, update])
@@ -155,7 +155,6 @@ export function DiscoveryTools({ api, rows, staleAfterSeconds, offline, preview,
 export function TriageToolbar() {
   const triage = useTriage()
   return <>
-    <Button size="sm" onClick={() => triage.open('search')} disabled={triage.preview}>Search</Button>
     <Button size="sm" onClick={() => triage.open('alerts')} disabled={triage.preview}>Alerts{triage.rules.filter(rule => rule.enabled).length ? ` (${triage.rules.filter(rule => rule.enabled).length})` : ''}</Button>
     <Button size="sm" onClick={() => triage.open('keys')}>Shortcuts</Button>
   </>

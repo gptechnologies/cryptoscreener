@@ -18,10 +18,10 @@ MARKET_BATCH_SIZE = 20
 TRENDING_24H = 'trending_24h'
 TRENDING_MAX_AGE_MS = 24 * 3600000
 STAGING_AGE_MS = 3_600_000
-SCREENER_MIN_LIQUIDITY_USD = 20_000
-LOW_LIQUIDITY_REASON = 'liquidity_below_20000'
+LOW_LIQUIDITY_REASON = f'liquidity_below_{MIN_LIQUIDITY_USD}'
 UNAVAILABLE_WATCHLIST_REASON = 'quote_unavailable_age_24h'
 WATCHLIST_VOLUME_USD = 1_000_000
+TRENDING_FILTER = 't.pair_created_at > ? AND t.pair_created_at <= ? AND m.volume_h24 > 100000'
 STAGING_GRACE_MS = 10 * 60_000
 INTAKE_AGE_MISMATCH = 'Pool age conflicts with observed filtered view'
 INTAKE_LOW_LIQUIDITY = f'Waiting for liquidity of at least ${MIN_LIQUIDITY_USD:,}'
@@ -566,15 +566,15 @@ class Database:
             WHERE p.id=? AND {visible_screener('p')} AND p.pinned_at IS NULL""", (pair_id,)).fetchone()
         if not row or row['market_unavailable_since'] or now_ms() - row['quote_at'] > 180_000:
             return False
-        # If a single quote crosses both thresholds, the volume signal takes
-        # precedence. Liquidity is a staging cleanup rule, not a promotion gate.
         volume = nonnegative_number(row['volume_h24'])
-        if row['identity_verified'] and not row['dismissed'] and volume is not None and volume >= WATCHLIST_VOLUME_USD:
+        liquidity = nonnegative_number(row['liquidity_usd'])
+        if (row['identity_verified'] and not row['dismissed'] and volume is not None
+                and volume >= WATCHLIST_VOLUME_USD and liquidity is not None
+                and liquidity >= MIN_LIQUIDITY_USD):
             with self.transaction():
                 self._add_watchlist(pair_id, 'exceptional_volume')
                 return self.exit_staging(pair_id, 'promoted_to_watchlist', promoted=True)
-        liquidity = nonnegative_number(row['liquidity_usd'])
-        if liquidity is not None and liquidity < SCREENER_MIN_LIQUIDITY_USD:
+        if liquidity is not None and liquidity < MIN_LIQUIDITY_USD:
             return self.exit_staging(pair_id, LOW_LIQUIDITY_REASON)
         return False
 
@@ -590,7 +590,7 @@ class Database:
         rows = self.conn.execute(f"""SELECT {WATCHLIST_FIELDS}, w.id, w.added_at AS watchlist_added_at,
             w.reason AS watchlist_reason, w.observation, t.first_trending_at, t.last_trending_at,
             CASE WHEN p.exceptional_volume_at IS NOT NULL OR p.staging_removed_at IS NOT NULL THEN p.id END AS audit_pool_id,
-            a.revision AS liquidity_audit_revision, p.id AS pool_id, w.snapshot, va.payload AS volume_analytics
+            a.revision AS liquidity_audit_revision, p.id AS source_pair_id, p.id AS pool_id, w.snapshot, va.payload AS volume_analytics
             FROM watchlist w LEFT JOIN trending_pools t USING(chain, pair_address)
             {WATCHLIST_PAIR_JOIN}
             LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
@@ -611,7 +611,10 @@ class Database:
     def add_to_watchlist(self, pair_id):
         with self.transaction():
             pair = self.conn.execute(f"""SELECT id FROM pairs WHERE id=? AND identity_verified=1
-                AND {VISIBLE_SCREENER}""" + self.watch_clause(), (pair_id,)).fetchone()
+                AND (({VISIBLE_SCREENER}) OR {ACTIVE_WATCHLIST} OR EXISTS (
+                    SELECT 1 FROM trending_pools t JOIN qualified_market_snapshot m ON m.pair_id=pairs.id
+                    WHERE t.chain=pairs.chain AND t.pair_address=pairs.pair_address AND {TRENDING_FILTER}
+                ))""" + self.watch_clause(), (pair_id, now_ms() - TRENDING_MAX_AGE_MS, now_ms())).fetchone()
             if pair is None:
                 return False
             self._add_watchlist(pair_id, 'manual')
@@ -619,7 +622,7 @@ class Database:
             timestamp = now_ms()
             restored = self.conn.execute("""UPDATE watchlist SET removed_at=NULL, removal_reason=NULL,
                 added_at=?, reason='manual', snapshot=?, next_market_refresh_at=0
-                WHERE chain=? AND pair_address=? AND removed_at IS NOT NULL""",
+                WHERE chain=? AND pair_address=? AND (removed_at IS NOT NULL OR reason!='manual')""",
                 (timestamp, json.dumps(snapshot), snapshot['chain'], snapshot['pair_address'])).rowcount
             if restored:
                 self.history.fill(snapshot['chain'], snapshot['pair_address'], watchlist_at=timestamp, watchlist_reason='manual')
@@ -637,7 +640,7 @@ class Database:
 
     def _remove_illiquid_watchlist(self, chain, pair_address, quote_liquidity, timestamp):
         liquidity = nonnegative_number(quote_liquidity)
-        if liquidity is not None and liquidity < SCREENER_MIN_LIQUIDITY_USD:
+        if liquidity is not None and liquidity < MIN_LIQUIDITY_USD:
             self.conn.execute('''UPDATE watchlist SET removed_at=?, removal_reason=?
                 WHERE chain=? AND pair_address=? AND removed_at IS NULL''',
                 (timestamp, LOW_LIQUIDITY_REASON, chain, pair_address))
@@ -1037,6 +1040,21 @@ class Database:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def due_trending_market(self, limit=60):
+        return [dict(row) for row in self.conn.execute(f"""SELECT p.* FROM trending_pools t
+            JOIN pairs p ON p.chain=t.chain AND p.pair_address=t.pair_address
+            WHERE t.pair_created_at > ? AND t.pair_created_at <= ?
+            AND (p.next_market_refresh_at IS NULL OR p.next_market_refresh_at <= ?)
+            AND NOT {MARKET_MEMBERSHIP.replace('pairs.', 'p.')}""" + self.watch_clause('p.chain') +
+            ' ORDER BY COALESCE(p.next_market_refresh_at, 0) LIMIT ?',
+            (now_ms() - TRENDING_MAX_AGE_MS, now_ms(), now_ms(), limit))]
+
+    def active_trending(self, pair_id):
+        return self.conn.execute("""SELECT 1 FROM trending_pools t JOIN pairs p
+            ON p.chain=t.chain AND p.pair_address=t.pair_address
+            WHERE p.id=? AND t.pair_created_at>? AND t.pair_created_at<=?""",
+            (pair_id, now_ms() - TRENDING_MAX_AGE_MS, now_ms())).fetchone() is not None
+
     def screener_market_rows(self):
         return [dict(row) for row in self.conn.execute(f"""SELECT id, chain, pair_address, discovery_key, identity_verified,
             first_seen_at, market_unavailable_since, next_market_refresh_at,
@@ -1139,7 +1157,7 @@ class Database:
             # Evaluate existing Watchlist membership before promotion. A new
             # promotion gets its own cleanup check on the next quote.
             quote_liquidity = nonnegative_number(liquidity.get('usd'))
-            if quote_liquidity is not None and quote_liquidity < SCREENER_MIN_LIQUIDITY_USD:
+            if quote_liquidity is not None and quote_liquidity < MIN_LIQUIDITY_USD:
                 pair = self.conn.execute('SELECT chain, pair_address FROM pairs WHERE id=?', (pair_id,)).fetchone()
                 if pair:
                     self._remove_illiquid_watchlist(pair['chain'], pair['pair_address'], quote_liquidity, now)
@@ -1220,6 +1238,22 @@ class Database:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def trending_screener(self):
+        """Recent trending sightings with a qualifying current market snapshot."""
+        timestamp = now_ms()
+        rows = self.conn.execute(f"""SELECT p.*, m.price_usd, m.market_cap, m.volume_h24, m.volume_m5, m.volume_h1,
+            json_extract(a.payload, '$.vwap') AS vwap, json_extract(a.payload, '$.latest_candle_at') AS vwap_at,
+            json_extract(a.payload, '$.vwap_minutes') AS vwap_minutes,
+            m.liquidity_usd, m.price_change_5m, m.price_change_1h,
+            m.updated_at AS market_updated_at, t.first_trending_at, t.last_trending_at
+            FROM trending_pools t JOIN pairs p ON p.chain=t.chain AND p.pair_address=t.pair_address
+            JOIN qualified_market_snapshot m ON m.pair_id=p.id
+            LEFT JOIN watchlist_volume_analytics a ON a.chain=p.chain AND a.pool_address=p.pair_address
+            WHERE {TRENDING_FILTER}
+            """ + self.watch_clause('p.chain') + " ORDER BY t.first_trending_at DESC",
+            (timestamp - TRENDING_MAX_AGE_MS, timestamp)).fetchall()
+        return [dict(row) for row in rows]
+
     def qualified(self, limit: int = -1, compact: bool = False):
         rows = self.conn.execute(
             f"""SELECT p.*, {CANDLE_VERIFICATION} AS candle_verification,
@@ -1251,7 +1285,7 @@ class Database:
             # Table fields only; retain stable ids for alerts and deletion.
             fields = ('id','chain','dex_id','symbol','name','pinned_at','token_address','pair_address','first_seen_at','pair_created_at',
                       'admitted_at','qualified_at','candle_verification','qualification_trigger','qualification_volume','price_usd',
-                      'market_cap','volume_h24','liquidity_usd','price_change_5m','price_change_1h',
+                      'market_cap','volume_h24','volume_h1','volume_m5','liquidity_usd','price_change_5m','price_change_1h',
                       'dexscreener_url','market_unavailable_since','market_updated_at','liquidity_audit_revision',
                       'liquidity_audit_status', 'indicators_json', 'first_trending_at', 'last_trending_at', 'survival_status')
             return [{key: row[key] for key in fields} for row in rows]

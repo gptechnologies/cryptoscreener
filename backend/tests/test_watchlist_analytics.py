@@ -157,3 +157,58 @@ def test_recent_qualification_response_can_supply_full_young_pool_history(monkey
             db.close()
 
     asyncio.run(scenario())
+
+
+def test_trending_vwap_and_manual_watch_are_independent(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr('app.db.now_ms', lambda: NOW)
+        db = Database()
+        scanner = Scanner(Settings(), db)
+        worker = scanner.watchlist_analytics
+        try:
+            created = NOW - 2 * MINUTE
+            pair_id = seed(db, watchlist=False, created=created)
+            db.conn.execute("INSERT INTO trending_pools VALUES ('solana',?,?,?,?)", (POOL, created, NOW, NOW))
+            db.set_market(pair_id, {'priceUsd': '1.9', 'volume': {'m5': 5000, 'h1': 9000, 'h24': 110000},
+                                    'liquidity': {'usd': 12000}}, 60)
+            pair, = worker.due_rows(NOW)
+            assert pair['trending'] and not db.watchlist_rows()
+            bars = [candle(created, 100), Candle(NOW - MINUTE, 2, 3, 1, 2, 200), candle(NOW, 1000)]
+            assert worker.save(pair, bars, 'test', NOW, NOW)
+            row, = db.trending_screener()
+            assert row['vwap'] == pytest.approx(1.5)
+            assert row['vwap_minutes'] == 2 and row['vwap_at'] == NOW - MINUTE
+            assert row['volume_m5'] == 5000 and row['volume_h1'] == 9000
+            assert db.add_to_watchlist(pair_id)
+            entry, = db.watchlist_rows()
+            assert entry['watchlist_reason'] == 'manual' and entry['source_pair_id'] == pair_id
+            assert len(worker.due_rows(NOW + MINUTE)) == 1
+            assert db.remove_watchlist(entry['id'])
+            assert len(worker.due_rows(NOW + MINUTE)) == 1
+            assert db.trending_screener()[0]['id'] == pair_id
+        finally:
+            await scanner.stop()
+            db.close()
+    asyncio.run(scenario())
+
+
+def test_vwap_requires_contiguous_minutes_and_positive_turnover():
+    from app.watchlist_analytics import rolling_vwap
+    rows = [(NOW - i * MINUTE, 10, 'test', 3, 1, 2) for i in range(1, 61)]
+    assert rolling_vwap(rows, CREATED) == (2, 60)
+    assert rolling_vwap(rows[:10] + rows[11:], CREATED) == (None, 0)
+    assert rolling_vwap([(NOW - MINUTE, 0, 'test', 1, 1, 1)], NOW - MINUTE) == (None, 0)
+
+
+def test_manual_add_promotes_an_already_tracked_pool(monkeypatch):
+    monkeypatch.setattr('app.db.now_ms', lambda: NOW)
+    db = Database()
+    try:
+        pair_id = seed(db, reason='exceptional_volume')
+        original, = db.watchlist_rows()
+        assert db.add_to_watchlist(pair_id)
+        manual, = db.watchlist_rows()
+        assert manual['id'] == original['id']
+        assert manual['watchlist_reason'] == 'manual'
+    finally:
+        db.close()

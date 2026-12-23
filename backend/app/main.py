@@ -126,7 +126,7 @@ def create_app(config=settings):
     async def snapshot(include_candidates: bool = False, candidate_limit: int = Query(50, ge=1, le=100),
                        include_watchlist: bool = False):
         result = {"candidates": app.state.db.candidates(candidate_limit) if include_candidates else [],
-                  "qualified": qualified_rows(compact=True), "health": await health()}
+                  "qualified": qualified_rows(compact=True), "trending": app.state.db.trending_screener(), "health": await health()}
         if config.scanner_source != 'helius':
             result['pending_sightings'] = app.state.db.pending_screener_sightings(
                 max(30_000, int(config.discovery_interval * 3000)))

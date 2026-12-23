@@ -6,7 +6,8 @@ import { useTriage } from './DiscoveryTools.jsx'
 import { rowEditor } from '../triage.js'
 
 export const CLEAR_SCOPE_NAMES = {
-  unpinned: 'Volume Screener',
+  unpinned: 'New Pair Volume',
+  trending: '24H Trending Pairs',
   pinned: 'Pinned Screener',
   watchlist: 'Watchlist',
   discovery: 'Discovery',
@@ -14,6 +15,7 @@ export const CLEAR_SCOPE_NAMES = {
 }
 
 const CLEAR_CONSEQUENCES = {
+  trending: 'These rows will be hidden from this screener for this session. Other screeners are unchanged.',
   watchlist: 'These entries will not be added to the Watchlist again automatically. Screener pools are preserved.',
   streaming: 'Their underlying Volume and Pinned Screener rows will also be deleted.',
   discovery: 'Any matching saved screener rows will also be deleted.',
@@ -101,17 +103,20 @@ export function ClearSelectedButton({ selection, scope, onClear, pendingAction, 
   }
 
   return <>
-    <Button variant="stone" size="sm" className="clear-all-button" type="button" aria-haspopup="dialog"
+    <Button variant="stone" size="sm" className="clear-all-button" type="button" aria-haspopup="dialog" title={label}
       disabled={Boolean(pendingAction) || !count} onClick={() => setConfirmIds([...selection.selected])}>
-      {pendingAction?.kind === 'clear' && pendingAction.scope === scope ? 'Clearing…' : `${label}${count ? ` (${count})` : ''}`}
+      {pendingAction?.kind === 'clear' && pendingAction.scope === scope ? 'Clearing…' : <>
+        {label === 'Clear selected' ? <span>Clear<span className="clear-qualifier"> selected</span></span> : label}
+        {count ? ` (${count})` : ''}
+      </>}
     </Button>
     {confirmIds && createPortal(
       <dialog ref={confirmation} className="clear-rows-dialog" aria-labelledby={titleId} aria-describedby={descriptionId}
         onCancel={event => { event.preventDefault(); dismiss() }}>
         <form onSubmit={submit}>
           <h2 id={titleId}>Remove {confirmIds.length} selected {confirmIds.length === 1 ? 'row' : 'rows'} from {CLEAR_SCOPE_NAMES[scope]}?</h2>
-          <p id={descriptionId}>{scope === 'watchlist'
-            ? CLEAR_CONSEQUENCES.watchlist
+          <p id={descriptionId}>{['watchlist', 'trending'].includes(scope)
+            ? CLEAR_CONSEQUENCES[scope]
             : ['This permanently removes saved pool data and prevents these exact pools from appearing again.', CLEAR_CONSEQUENCES[scope], 'This cannot be undone.'].filter(Boolean).join(' ')}</p>
           <div className="clear-rows-dialog-actions">
             <Button variant="stone" size="sm" type="button" onClick={dismiss}>Cancel</Button>
@@ -124,7 +129,7 @@ export function ClearSelectedButton({ selection, scope, onClear, pendingAction, 
   </>
 }
 
-export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, onAddExample, pair, scope, onDetails }) {
+export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, onAddExample, pair, scope, onDetails, removeLabel }) {
   const [openAt, setOpenAt] = useState(null)
   const trigger = useRef(null)
   const popup = useRef(null)
@@ -132,7 +137,8 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
   const menuId = useId()
   const triage = useTriage()
   const triageEnabled = pair && triage && !triage.preview
-  const watch = triageEnabled && ['unpinned', 'pinned'].includes(scope) && !pair.intake_pending
+  const watch = triageEnabled && (['unpinned', 'pinned', 'trending', 'signal'].includes(scope)
+    || (scope === 'watchlist' && pair.source_pair_id)) && !pair.intake_pending && pair.watchlist_reason !== 'manual'
   const canHide = triageEnabled && ['unpinned', 'pinned', 'watchlist'].includes(scope)
   const actionKeys = triage?.keys || {}
   const open = Boolean(openAt && !disabled)
@@ -193,13 +199,13 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
   }
 
   useEffect(() => {
-    if (!triageEnabled) return
+    if (!triageEnabled && scope !== 'rail') return
     const row = trigger.current?.closest('tr')
     if (!row) return
     row.dataset.keyboardRow = 'true'
-    row.tabIndex = -1
+    row.tabIndex = scope === 'rail' ? 0 : -1
     function contextMenu(event) {
-      if (disabled || rowEditor(event.target) || event.target.closest('a')) return
+      if (disabled || rowEditor(event.target) || (scope !== 'signal' && event.target.closest('a'))) return
       event.preventDefault()
       row.focus({ preventScroll: true })
       setOpenAt({ x: event.clientX, y: event.clientY })
@@ -212,7 +218,7 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
         setOpenAt({})
         return
       }
-      if (event.target !== row) return
+      if (event.target !== row || !triageEnabled) return
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         const rows = [...row.parentElement.querySelectorAll('[data-keyboard-row]')]
         const index = rows.indexOf(row) + (event.key === 'ArrowDown' ? 1 : -1)
@@ -322,7 +328,7 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
           <span aria-hidden="true">+</span>Save to Trade Examples {triageEnabled && <kbd>{actionKeys.save}</kbd>}
         </button>}
         {onRemove && <button type="button" role="menuitem" tabIndex={-1} className="row-menu-remove" onClick={event => chooseAction(event, onRemove)}>
-          <span aria-hidden="true">×</span>{canHide && scope !== 'watchlist' ? 'Remove pool permanently' : 'Remove'}
+          <span aria-hidden="true">×</span>{removeLabel || (canHide && scope !== 'watchlist' ? 'Remove pool permanently' : 'Remove')}
         </button>}
       </div>,
       document.body
