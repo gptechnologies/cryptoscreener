@@ -140,6 +140,12 @@ class Database:
                 audit_quote_json TEXT,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS chart_candles (
+                chain TEXT NOT NULL, pool_address TEXT NOT NULL, minutes INTEGER NOT NULL,
+                candle_at INTEGER NOT NULL, open_usd REAL, high_usd REAL, low_usd REAL, close_usd REAL,
+                volume_usd REAL, source TEXT NOT NULL, retrieved_at INTEGER NOT NULL,
+                PRIMARY KEY(chain, pool_address, minutes, candle_at)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS pool_samples (
                 pair_id INTEGER NOT NULL REFERENCES pairs(id),
                 sampled_at INTEGER NOT NULL,
@@ -1209,7 +1215,7 @@ class Database:
                 "UPDATE pairs SET next_market_refresh_at=?, updated_at=?, market_unavailable_since=NULL WHERE id=?",
                 (now + int(next_delay * 1000), now, pair_id),
             )
-            # Keep only a short, restart-safe window. The same cached timestamp
+            # Keep three hours of quotes for local charts and rolling signals. The same cached timestamp
             # cannot add a second observation or fabricate a new high.
             price = float(market.get('priceUsd') or 0)
             if math.isfinite(price) and price > 0:
@@ -1217,7 +1223,7 @@ class Database:
                     SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM pairs WHERE id=?)""",
                     (pair_id, asof, price, nonnegative_number(volume.get('h24')), pair_id))
             if now >= self._next_sample_cleanup:
-                self.conn.execute('DELETE FROM pool_samples WHERE sampled_at < ?', (now - 7 * 60_000,))
+                self.conn.execute('DELETE FROM pool_samples WHERE sampled_at < ?', (now - 3 * 3600_000,))
                 self._next_sample_cleanup = now + 60_000
             # Evaluate existing Watchlist membership before promotion. A new
             # promotion gets its own cleanup check on the next quote.

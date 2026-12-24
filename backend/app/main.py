@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, Field
 
+from .mini_chart import mini_chart
 from .pair_timeline import pair_timeline
 from .pool_signals import attach_signals
 from .audit_indicators import colored_indicators
@@ -141,6 +142,11 @@ def create_app(config=settings):
     async def events():
         return StreamingResponse(scanner_events(app.state.scanner), media_type='text/event-stream',
                                  headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+    @app.get('/api/mini-chart')
+    def chart_preview(chain: str = Query(min_length=1, max_length=64),
+                      pool: str = Query(min_length=1, max_length=256)):
+        return mini_chart(config.database_path, chain, pool)
 
     @app.get('/api/discovery-history')
     def discovery_history(q: str = Query('', max_length=256), sort: str = 'discovered_at',

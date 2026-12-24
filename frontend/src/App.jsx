@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import Icon from './components/Icon.jsx'
+import HoverChart, { chartTarget } from './components/HoverChart.jsx'
 import PairTimeline from './components/PairTimeline.jsx'
 import ChainSelector from './components/ChainSelector.jsx'
 import LiquidityAuditReport from './components/LiquidityAuditReport.jsx'
@@ -179,7 +180,7 @@ function CopyButton({ value }) {
 
 function CopyTokenButton({ token, contract }) {
   const [copied, setCopied] = useState(false)
-  if (!contract) return <span className="token" tabIndex={0} title={token}>{token}</span>
+  if (!contract) return <span className="token" tabIndex={0}>{token}</span>
   async function copy() {
     try {
       await copyContract(contract)
@@ -187,7 +188,7 @@ function CopyTokenButton({ token, contract }) {
       window.setTimeout(() => setCopied(false), 1200)
     } catch { setCopied(false) }
   }
-  return <button className="token token-copy" onClick={copy} title={`Copy contract address for ${token}`} aria-label={`Copy contract address for ${token}`}>{copied ? 'COPIED' : token}</button>
+  return <button className="token token-copy" onClick={copy} aria-label={`Copy contract address for ${token}`}>{copied ? 'COPIED' : token}</button>
 }
 
 function TokenVenue({ dexId, className = 'token-venue' }) {
@@ -218,7 +219,7 @@ function CompactTokenMetadata({ pair, verification }) {
 
 function TokenCell({ token, contract, dexId, addedAt, pair, selection, expanded, detailsId, onExpand, pendingAction, onAddExample }) {
   return <ExpandableTokenCell className="token-cell" token={token} expanded={expanded} detailsId={detailsId} onExpand={onExpand}>
-    <div className="token-summary">
+    <div className="token-summary" {...chartTarget(pair)}>
       <AddedTimeCheckbox addedAt={addedAt} checked={selection.selected.has(pair.id)} onChange={() => selection.toggle(pair.id)} token={token} disabled={Boolean(pendingAction)} />
       <div className="token-identity"><CopyTokenButton token={token} contract={contract} /><TokenVenue dexId={dexId} />{pair && <TrendingTag pair={pair} />}{onAddExample && <RowActionsMenu id={pair.id} token={token} disabled={Boolean(pendingAction)} onAddExample={onAddExample} />}</div>
     </div>
@@ -363,7 +364,7 @@ function DiscoveryHistoryTable({ preview, active, onAddExample, target }) {
         return <React.Fragment key={key}><TableRow className="screener-summary-row">
           <ExpandableTokenCell className="screener-token" token={token} expanded={expanded === key} detailsId={detailsId}
             onExpand={() => setExpanded(expanded === key ? null : key)}>
-            <div className="history-identity">
+            <div className="history-identity" {...chartTarget(pair)}>
               <span className="timeline-chevron" title={expanded === key ? 'Collapse timeline' : 'Show pair timeline'}><Icon name="chevron" size={15} /></span>
               <div className="token-identity"><CopyTokenButton token={token} contract={pair.token_address} />
               <span className="token-venue">{[pair.chain.toUpperCase(), venueName(pair.dex_id)].filter(Boolean).join(' · ')}</span>
@@ -711,12 +712,11 @@ const QualifiedPairRow = React.memo(function QualifiedPairRow({ pair, scope, tit
           onChange={() => onSelect(pair.id)} disabled={Boolean(pendingAction || pair.intake_pending)} />
       </TableCell>
       <ExpandableTokenCell className="screener-token" token={row.token} expanded={isExpanded} detailsId={detailsId} onExpand={() => onExpand(pair.id)}>
-        <div className="token-summary">
+        <div className="token-summary" {...chartTarget(pair)}>
           <div className="token-identity">
             <div className="token-heading">
               <div className="token-name-slot">
                 <CopyTokenButton token={row.token} contract={row.contract} />
-                <span className="token-full-name" aria-hidden="true">{row.token}{pair.name && pair.name !== row.token ? ` · ${pair.name}` : ''}</span>
               </div>
             </div>
             {compact ? <CompactTokenMetadata pair={pair} verification={verification} /> : <>
@@ -1318,6 +1318,7 @@ export default function App() {
       setExampleSource(null)
       navigate('examples', target.id)
     }}>
+    <HoverChart api={API} preview={preview} />
     <div className="app-frame" data-collapsed={collapsed || undefined}>
     <AppSidebar key={watchedKey} collapsed={collapsed} onToggle={() => setCollapsed(previous => !previous)}
       rows={manualPairs} loading={watchlistPairs === null && !offline} onClear={clearSelected}

@@ -12,6 +12,7 @@ import httpx
 from .budget import Budget, Deferred
 from ..candles import Candle
 from ..db import now_ms
+from ..mini_chart import archive_bars
 from ..dexscreener import FirstCandleUnavailable
 
 # Dexscreener chain IDs that differ from GeckoTerminal's network IDs.
@@ -27,6 +28,10 @@ GECKO_NETWORKS = {
     'immutablezkevm': 'immutable-zkevm', 'merlinchain': 'merlin-chain',
     'map': 'map-protocol', 'bitkub': 'bitkub_chain', 'platon': 'platon_network',
 }
+
+
+class CachedResponse(dict):
+    """Already processed at dispatch. A cache hit cannot finalize an open candle."""
 
 
 class CandleProvider:
@@ -111,7 +116,7 @@ class CandleProvider:
         key = self.provider + ':' + path + '?' + json.dumps(params, sort_keys=True)
         cached = self.db.conn.execute('SELECT payload FROM candle_cache WHERE key=? AND expires>?', (key, time.time())).fetchone()
         if cached:
-            return json.loads(cached[0])
+            return CachedResponse(json.loads(cached[0]))
         rpm = self.effective_rpm()
         if lane == 'watchlist':
             delay = self.watchlist_delay()
@@ -203,8 +208,15 @@ class CandleProvider:
         if before:
             params['before_timestamp'] = before
         path = '/networks/' + self.network(pair) + '/pools/' + pair['pair_address'] + '/ohlcv/' + unit
+        return await self.archived_request(pair, path, params, lane, resolution)
+
+    async def archived_request(self, pair, path, params, lane, minutes):
+        requested = now_ms()
         data = await self.get(path, params, lane, 30)
-        return self.decode(data)
+        bars = self.decode(data)
+        if not isinstance(data, CachedResponse):
+            archive_bars(self.db, pair, minutes, bars, self.candle_source, requested)
+        return bars
 
     @staticmethod
     def window_key(pair):
@@ -221,13 +233,12 @@ class CandleProvider:
         params = {'aggregate': 1, 'limit': minutes, 'currency': 'usd', 'token': pair['token_address'],
                   'include_empty_intervals': 'true', 'before_timestamp': end // 1000}
         key = self.window_key(pair)
-        data = await self.get(self.minute_path(pair), params, 'candidate', 30)
+        bars = await self.archived_request(pair, self.minute_path(pair), params, 'candidate', 1)
         # If the window is incomplete the next lookup uses the original exact
         # endpoint, including when that request must wait for the next slot.
         self.closed_windows[key] = window = {}
         if len(self.closed_windows) > 1024:
             self.closed_windows.popitem(last=False)
-        bars = self.decode(data)
         if any(b.timestamp_ms % 60000 or (b.timestamp_ms < first and b.volume_usd) for b in bars):
             return
         bars = [b for b in bars if first <= b.timestamp_ms < end]

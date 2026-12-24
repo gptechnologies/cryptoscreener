@@ -1,3 +1,4 @@
+import { chartTarget } from './HoverChart.jsx'
 import React, { useRef, useState } from 'react'
 import Icon from './Icon.jsx'
 import { Button, Card } from './ui.jsx'
@@ -106,7 +107,7 @@ function WatchRows({ rows, onClear, pendingAction, staleAfterSeconds, loading })
                 choose(event, pair.id)
               }
             }}>
-            <td><strong>{pair.symbol}</strong><RowActionsMenu pair={pair} id={pair.id} token={pair.symbol}
+            <td {...chartTarget(pair)} title=""><strong>{pair.symbol}</strong><RowActionsMenu pair={pair} id={pair.id} token={pair.symbol}
               scope="rail" disabled={!!pendingAction} onRemove={() => remove(targets)}
               removeLabel={targets.length > 1 ? `Remove ${targets.length} selected` : 'Remove from Watchlist'} /></td>
             <td>{shortAge(pair, now)}</td>

@@ -1,3 +1,4 @@
+import { chartTarget } from './HoverChart.jsx'
 import React from 'react'
 import { useNow } from '../renderHooks.js'
 import { useTriage } from './DiscoveryTools.jsx'
@@ -23,7 +24,7 @@ function SignalTable({ above, rows, now, moveHandle, caption, empty, pendingActi
         <thead><tr><th>Token</th><th>Age</th><th>5M Vol</th><th>Liq.</th><th>5M %</th>
           <th title={explanation}>{above ? 'vs VWAP' : 'RVOL'} ↓</th></tr></thead>
         <tbody>{rows.map(pair => <tr className="screener-summary-row" key={pairKey(pair)}>
-          <td><a href={externalChart(pair)} target="_blank" rel="noreferrer" title={pair.pair_address}>{pair.symbol}</a>
+          <td {...chartTarget(pair)}><a href={externalChart(pair)} target="_blank" rel="noreferrer">{pair.symbol}</a>
             <RowActionsMenu id={pair.id} token={pair.symbol} pair={pair} scope="signal" disabled={!!pendingAction} /></td>
           <td>{shortAge(pair, now)}</td>
           <td>{amount(pair.volume_m5)}</td>

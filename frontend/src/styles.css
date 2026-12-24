@@ -1590,3 +1590,22 @@
   .pair-timeline { grid-template-columns: minmax(0, 1fr); }
   .timeline-result { grid-row: 1; }
 }
+
+/* Local price preview, outside the scrolling table viewport. */
+.mini-chart {
+  position: fixed; z-index: 1200; pointer-events: none; box-sizing: border-box;
+  width: min(364px, calc(100vw - 16px)); padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 9px;
+  box-shadow: 0 10px 32px #0007; color: var(--text); font: 12px/1.4 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.mini-heading, .mini-quote, .mini-time { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.mini-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.mini-heading span { color: var(--accent); white-space: nowrap; font-weight: 600; }
+.mini-quote { margin: 4px 0 6px; color: var(--muted); }
+.mini-quote strong { color: var(--text); font-size: 17px; }
+.mini-chart svg { display: block; width: 100%; }
+.mini-chart svg text { fill: var(--muted); font-size: 11px; }
+.mini-time { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 7px; color: var(--muted); font-size: 11px; justify-content: flex-end; }
+.mini-time span { margin-right: auto; color: var(--accent); }
+.mini-empty { padding: 20px 0 10px; color: var(--muted); text-align: center; }
