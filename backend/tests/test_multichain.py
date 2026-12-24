@@ -108,24 +108,24 @@ def test_qualification_candles_use_each_pools_gecko_network():
     asyncio.run(scenario())
 
 
-def test_quote_batches_preserve_chains_and_the_twenty_pool_limit():
-    rows = [{'chain': chain, 'id': index} for index in range(25) for chain in ('base', 'ethereum')]
+def test_quote_batches_preserve_chains_and_the_thirty_pool_limit():
+    rows = [{'chain': chain, 'id': index} for index in range(35) for chain in ('base', 'ethereum')]
     batches = chain_batches(rows)
-    assert sum(map(len, batches)) == 50
-    assert all(len(batch) <= 20 and len({row['chain'] for row in batch}) == 1 for batch in batches)
+    assert sum(map(len, batches)) == 70
+    assert all(len(batch) <= 30 and len({row['chain'] for row in batch}) == 1 for batch in batches)
 
 
 def test_quote_budget_counts_each_chain_and_existing_schedules_are_shortened():
     async def scenario():
         db = Database()
         db.set_watched_chains([f'chain{i}' for i in range(31)])
-        scanner = Scanner(replace(Settings(), qualified_refresh=1), db)
+        scanner = Scanner(replace(Settings(), qualified_refresh=1, api_rate=6), db)
         for chain in sorted(db.watched_chains):
             db.add_discovered(chain, POOL, chain)
             pid = db.get_pair_by_address(chain, POOL)['id']
             db.qualify(pid, '1m', 6000)
             db.set_market(pid, market(chain), 60)
-        assert scanner.effective_market_refresh() == 31 / 4
+        assert scanner.effective_market_refresh() == 31 / 5
         db.set_watched_chains(['chain0', 'chain1'])
         scanner.start()
         try:
@@ -144,7 +144,7 @@ def test_quote_worker_batches_due_rows_across_pins():
     async def scenario():
         db = Database()
         scanner = Scanner(replace(Settings(), qualified_refresh=10), db)
-        pools = ['0x' + f'{number:040x}' for number in range(1, 22)]
+        pools = ['0x' + f'{number:040x}' for number in range(1, 32)]
         for pool in pools:
             db.add_discovered('solana', pool, 'TEST')
             pid = db.get_pair_by_address('solana', pool)['id']
@@ -166,7 +166,7 @@ def test_quote_worker_batches_due_rows_across_pins():
         scanner.tasks.append(asyncio.create_task(scanner.market_loop()))
         try:
             await asyncio.wait_for(fetched.wait(), timeout=2)
-            assert calls == [('solana', pools[:20]), ('solana', pools[20:])]
+            assert calls == [('solana', pools[:30]), ('solana', pools[30:])]
             assert {pair['price_usd'] for pair in db.qualified()} == {3}
             assert db.get_pair(2)['next_market_refresh_at'] <= now_ms()
         finally:

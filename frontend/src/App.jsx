@@ -902,8 +902,8 @@ export default function App() {
   })
   const [qualifiedPairs, setQualifiedPairs] = useState(preview ? previewQualified.map((pair, index) => ({ ...pair, id: index + 1 })) : [])
   const [trendingPairs, setTrendingPairs] = useState(() => preview ? previewQualified.slice(2).map((pair, index) => ({
-    ...pair, price_usd: .001, vwap: [.00095, .0011, .0008, .00087][index], vwap_at: Date.now() - 60000,
-    vwap_minutes: (index + 3) * 10, volume_m5: [22500, 5400, 8400, 17500][index], volume_h1: 49000,
+    ...pair, price_usd: .001, vwap_5m: [.00095, .0011, .0008, .00087][index], vwap_end: Date.now(),
+    vwap_span_ms: 300000, vwap_source: 'Preview', prior_high_5m: .0009, volume_m5: [22500, 5400, 12000, 17500][index], volume_h1: 49000,
     volume_h24: 250000 + 35000 * index, first_trending_at: pair.qualified_at,
   })) : [])
   const [hiddenTrending, setHiddenTrending] = useState(() => new Set())
@@ -1349,7 +1349,7 @@ export default function App() {
     {health?.discovery_source === 'jupiter' && health.providers?.mint_queue && <div className="scanner-summary">
       <span>PUMPPORTAL · {health.providers.migrations.state.toUpperCase()} · {health.providers.migrations.received ?? 0} MIGRATIONS SINCE START</span>
       <span>{health.providers.mint_queue.pending} MINTS TRACKED · {health.providers.mint_queue.due} DUE · {health.providers.mint_queue.overdue_seconds}S MAX DELAY</span>
-      <span>DEX LAST 60S · {health.providers.dex_requests.monitoring}/160 PRICES · {health.providers.dex_requests.discovery}/40 DISCOVERY · {health.providers.dex_requests.metadata}/20 METADATA</span>
+      <span>DEX LAST 60S · {health.providers.dex_requests.total}/{health.providers.dex_requests.total_limit ?? 240} · {health.providers.dex_requests.monitoring} PRICES · {health.providers.dex_requests.discovery} DISCOVERY · {health.providers.dex_requests.metadata} METADATA</span>
       <span>SINCE START · {health.providers.dex_requests.rate_limits} DEX RATE LIMITS · {health.providers.dex_requests.cache_hits} POOL CACHE HITS · {health.providers.closed_candle_reuse} CANDLES REUSED</span>
     </div>}
     {Object.entries(health?.discovery_views || {}).map(([view, state]) => <DiscoveryViewStatus key={view}
@@ -1376,8 +1376,8 @@ export default function App() {
           <QualifiedScreeners {...qualifiedTableProps} trending compact onNotice={setActionNotice} pairs={visibleTrending}
             onClear={clearTrending} staleAfterSeconds={trendingStale} loading={loading} /></div> },
         { id: 'watchlist', title: 'Signal screeners', render: moveHandle => <SignalScreeners
-          moveHandle={moveHandle} trendingStale={trendingStale} trending={visibleTrending} qualified={watchedQualified} tracked={tracked}
-          loading={loading} offline={offline} pendingAction={pendingAction} staleAfterSeconds={qualifiedTableProps.staleAfterSeconds} /> },
+          moveHandle={moveHandle} trending={visibleTrending} qualified={watchedQualified}
+          loading={loading} offline={offline} pendingAction={pendingAction} /> },
       ]} />
     </main>}
     {(view === 'volume' || visited.has('volume')) && <main className="tables-layout view-volume" hidden={view !== 'volume'}>

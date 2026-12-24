@@ -82,7 +82,7 @@ class Settings:
     candidate_market_refresh: float = _number("CANDIDATE_MARKET_REFRESH_SECONDS", 60)
     chart_rate: float = _number("CHART_REQUESTS_PER_SECOND", 3)
     chart_concurrency: int = int(_number("CHART_CONCURRENCY", 2))
-    api_rate: float = _number("API_REQUESTS_PER_SECOND", 4)
+    api_rate: float = _number("API_REQUESTS_PER_SECOND", 5)
     streaming_enabled: bool = _boolean("STREAMING_ENABLED")
     helius_api_key: str = os.getenv("HELIUS_API_KEY", "")
     helius_requests_per_second: float = _number("HELIUS_REQUESTS_PER_SECOND", 8)

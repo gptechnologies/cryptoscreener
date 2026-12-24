@@ -133,7 +133,7 @@ def test_budget_independent_rolling_limits():
         assert budget.delay(lane, 0) == 60/capacity
         budget.sent[lane].extend([0]*(capacity-1))
         assert budget.delay(lane, 59) == 1
-    assert sum(budget.rates.values()) == 220
+    assert budget.rates['monitoring'] == 300
     assert all(budget.delay(lane, 60) == 0 for lane in budget.rates)
 
 

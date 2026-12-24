@@ -14,7 +14,7 @@ from .config import DEFAULT_QUALIFIED_REFRESH_SECONDS, MIN_LIQUIDITY_USD
 from .discovery_history import DiscoveryHistory, SCHEMA as HISTORY_SCHEMA, nonnegative_number
 
 
-MARKET_BATCH_SIZE = 20
+MARKET_BATCH_SIZE = 30
 TRENDING_24H = 'trending_24h'
 TRENDING_MAX_AGE_MS = 24 * 3600000
 STAGING_AGE_MS = 3_600_000
@@ -76,6 +76,7 @@ class Database:
         self.conn = sqlite3.connect(str(path), timeout=10)
         self.conn.row_factory = sqlite3.Row
         self._transaction_serial = 0
+        self._next_sample_cleanup = 0
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=10000")
         old_columns = {row['name'] for row in self.conn.execute('PRAGMA table_info(pairs)')}
@@ -139,6 +140,14 @@ class Database:
                 audit_quote_json TEXT,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS pool_samples (
+                pair_id INTEGER NOT NULL REFERENCES pairs(id),
+                sampled_at INTEGER NOT NULL,
+                price_usd REAL NOT NULL,
+                volume_h24 REAL,
+                PRIMARY KEY(pair_id, sampled_at)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS idx_sample_expiry ON pool_samples(sampled_at);
             CREATE TABLE IF NOT EXISTS qualified_rvol (
                 pair_id INTEGER NOT NULL REFERENCES pairs(id),
                 timeframe TEXT NOT NULL CHECK(timeframe IN ('1m', '5m', '1h')),
@@ -375,7 +384,7 @@ class Database:
                 self.update_trending_sighting(identifier, timestamp)
         return not existing
 
-    def due_observations(self, limit: int = 20, *, trending: bool = False):
+    def due_observations(self, limit: int = MARKET_BATCH_SIZE, *, trending: bool = False):
         with self.transaction():
             self.conn.execute("UPDATE discovery_observations SET status='expired',last_error='Metadata resolution deadline elapsed' WHERE status='pending' AND first_seen_at<?", (now_ms() - 6*3600000,))
             self.conn.execute("DELETE FROM discovery_observations WHERE status!='pending' AND last_seen_at<?", (now_ms() - 7*86400000,))
@@ -712,7 +721,7 @@ class Database:
         conflict = existing['pair_created_at'] and created and existing['pair_created_at'] != created
         with self.transaction():
             self.history.resolve(existing['chain'], existing['pair_address'], address)
-            self.history.market(existing['chain'], address, pair, now)
+            self.history.market(existing['chain'], address, pair, getattr(pair, 'asof', now))
             self.conn.execute(
                 """UPDATE pairs SET pair_address=?, discovery_key=?, identity_verified=1,
                 token_address=COALESCE(?,token_address), quote_address=COALESCE(?,quote_address), dex_id=COALESCE(?,dex_id),
@@ -944,6 +953,7 @@ class Database:
             SELECT chain, discovery_key, ? FROM pairs WHERE id=?""", (now_ms(), pair_id)
         )
         self.conn.execute("DELETE FROM candidate_candles WHERE pair_id=?", (pair_id,))
+        self.conn.execute("DELETE FROM pool_samples WHERE pair_id=?", (pair_id,))
         self.conn.execute("DELETE FROM qualified_rvol WHERE pair_id=?", (pair_id,))
         self.conn.execute("DELETE FROM qualified_market_snapshot WHERE pair_id=?", (pair_id,))
         self.conn.execute("DELETE FROM liquidity_audits WHERE pair_id=?", (pair_id,))
@@ -1055,6 +1065,16 @@ class Database:
             WHERE p.id=? AND t.pair_created_at>? AND t.pair_created_at<=?""",
             (pair_id, now_ms() - TRENDING_MAX_AGE_MS, now_ms())).fetchone() is not None
 
+    def trending_market_rows(self):
+        """Move active Trending pools onto the same fast schedule as Volume."""
+        stamp = now_ms()
+        return [dict(row) for row in self.conn.execute(f"""SELECT p.id,p.chain,p.pair_address,
+            p.next_market_refresh_at,0 AS watchlist_priority,1 AS trending_monitor
+            FROM trending_pools t JOIN pairs p ON p.chain=t.chain AND p.pair_address=t.pair_address
+            JOIN qualified_market_snapshot m ON m.pair_id=p.id
+            WHERE {TRENDING_FILTER} AND NOT {MARKET_MEMBERSHIP.replace('pairs.', 'p.')}"""
+            + self.watch_clause('p.chain'), (stamp - TRENDING_MAX_AGE_MS, stamp))]
+
     def screener_market_rows(self):
         return [dict(row) for row in self.conn.execute(f"""SELECT id, chain, pair_address, discovery_key, identity_verified,
             first_seen_at, market_unavailable_since, next_market_refresh_at,
@@ -1076,6 +1096,10 @@ class Database:
     def set_watchlist_market(self, row, market, next_delay):
         now = now_ms()
         snapshot = json.loads(row['snapshot'])
+        asof = getattr(market, 'asof', now)
+        if market is not None and hasattr(market, 'asof') and asof <= (snapshot.get('market_updated_at') or 0):
+            self.defer_watchlist_market([row['id']], next_delay)
+            return
         if market is None:
             snapshot['market_unavailable_since'] = row['market_unavailable_since'] or now
         else:
@@ -1086,7 +1110,7 @@ class Database:
                 market_cap=market.get('marketCap'), volume_h24=volume.get('h24'), volume_h1=volume.get('h1'),
                 liquidity_usd=(market.get('liquidity') or {}).get('usd'),
                 price_change_5m=change.get('m5'), price_change_1h=change.get('h1'),
-                market_updated_at=now, market_unavailable_since=None, market=market,
+                market_updated_at=asof, market_unavailable_since=None, market=market,
                 volume_m5=volume.get('m5'), fdv=market.get('fdv'),
                 txns_m5=sum(((market.get('txns') or {}).get('m5') or {}).get(key, 0) for key in ('buys', 'sells')),
             )
@@ -1114,6 +1138,9 @@ class Database:
                 WHERE id IN ({MARKET_PAIR_IDS})
                 AND market_unavailable_since IS NULL AND next_market_refresh_at>?""",
                 (next_refresh, next_refresh))
+            self.conn.executemany("""UPDATE pairs SET next_market_refresh_at=?
+                WHERE id=? AND market_unavailable_since IS NULL AND next_market_refresh_at>?""",
+                [(next_refresh, row['id'], next_refresh) for row in self.trending_market_rows()])
             self.conn.execute("""UPDATE watchlist SET next_market_refresh_at=?
                 WHERE removed_at IS NULL AND next_market_refresh_at>?
                 AND json_extract(snapshot, '$.market_unavailable_since') IS NULL""", (next_refresh, next_refresh))
@@ -1124,7 +1151,14 @@ class Database:
         change = market.get("priceChange") or {}
         txns = (market.get("txns") or {}).get("m5") or {}
         liquidity = market.get("liquidity") or {}
-        audit_quote = dexscreener_quote(market, now)
+        asof = getattr(market, 'asof', now)
+        if hasattr(market, 'asof'):
+            previous = self.conn.execute('SELECT updated_at FROM qualified_market_snapshot WHERE pair_id=?',
+                                         (pair_id,)).fetchone()
+            if previous and asof <= previous[0]:
+                self.defer_market([pair_id], next_delay)
+                return False
+        audit_quote = dexscreener_quote(market, asof)
         with self.transaction():
             self.conn.execute(
                 """INSERT INTO qualified_market_snapshot
@@ -1147,13 +1181,23 @@ class Database:
                     volume.get("h1"), volume.get("h24"), liquidity.get("usd"),
                     change.get("m5"), change.get("h1"),
                     int(txns.get("buys", 0)) + int(txns.get("sells", 0)),
-                    json.dumps(audit_quote) if audit_quote is not None else None, now, json.dumps(market), pair_id,
+                    json.dumps(audit_quote) if audit_quote is not None else None, asof, json.dumps(market), pair_id,
                 ),
             )
             self.conn.execute(
                 "UPDATE pairs SET next_market_refresh_at=?, updated_at=?, market_unavailable_since=NULL WHERE id=?",
                 (now + int(next_delay * 1000), now, pair_id),
             )
+            # Keep only a short, restart-safe window. The same cached timestamp
+            # cannot add a second observation or fabricate a new high.
+            price = float(market.get('priceUsd') or 0)
+            if math.isfinite(price) and price > 0:
+                self.conn.execute("""INSERT OR REPLACE INTO pool_samples
+                    SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM pairs WHERE id=?)""",
+                    (pair_id, asof, price, nonnegative_number(volume.get('h24')), pair_id))
+            if now >= self._next_sample_cleanup:
+                self.conn.execute('DELETE FROM pool_samples WHERE sampled_at < ?', (now - 7 * 60_000,))
+                self._next_sample_cleanup = now + 60_000
             # Evaluate existing Watchlist membership before promotion. A new
             # promotion gets its own cleanup check on the next quote.
             quote_liquidity = nonnegative_number(liquidity.get('usd'))

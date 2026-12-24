@@ -61,11 +61,11 @@ def volume_metrics(rows):
     }
 
 
-def rolling_vwap(rows, created_at):
+def rolling_vwap(rows, created_at, window=60):
     """Estimate base units from USD turnover and each minute's typical price."""
     if not rows:
         return None, 0
-    length = min(60, 1 + (rows[0][0] - created_at // MINUTE * MINUTE) // MINUTE) if created_at else 60
+    length = min(window, 1 + (rows[0][0] - created_at // MINUTE * MINUTE) // MINUTE) if created_at else window
     if length <= 0 or len(rows) < length:
         return None, 0
     dollars = units = 0
@@ -162,7 +162,9 @@ class WatchlistAnalytics:
             rows = self.db.conn.execute("""SELECT candle_at, volume_usd, source, high_usd, low_usd, close_usd FROM watchlist_candles
                 WHERE chain=? AND pool_address=? ORDER BY candle_at DESC LIMIT 60""", key).fetchall()
             vwap, minutes = rolling_vwap(rows, created_at)
-            payload = {'vwap': vwap, 'vwap_minutes': minutes, 'refreshed_at': retrieved_at, 'latest_candle_at': rows[0][0],
+            vwap_5m, span = rolling_vwap(rows, created_at, 5)
+            payload = {'vwap_5m': vwap_5m, 'vwap_5m_minutes': span, 'vwap': vwap, 'vwap_minutes': minutes,
+                       'refreshed_at': retrieved_at, 'latest_candle_at': rows[0][0],
                        'sources': sorted({row['source'] for row in rows}), 'metrics': volume_metrics([(row[0], row[1]) for row in rows])}
             changed = self.db.conn.execute("""INSERT INTO watchlist_volume_analytics VALUES (?,?,?,?)
                 ON CONFLICT(chain,pool_address) DO UPDATE SET refreshed_at=excluded.refreshed_at, payload=excluded.payload

@@ -6,9 +6,8 @@ from time import monotonic
 
 
 class QuoteBudget:
-    # Share monitoring capacity so either table can use the other's idle slots.
-    # The market scheduler assigns the 100/60 split when both are busy.
-    rates = {'monitoring': 160, 'discovery': 40, 'metadata': 20}
+    # Per-lane ceilings, not reservations. The shared limiter caps their sum.
+    rates = {'monitoring': 300, 'discovery': 60, 'metadata': 30}
 
     def __init__(self):
         self.locks = defaultdict(asyncio.Lock)

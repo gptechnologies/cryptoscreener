@@ -250,10 +250,10 @@ def test_scheduler_shares_capacity_and_deduplicates_same_chain_addresses():
                  'next_market_refresh_at': 0}
                 for i in range(start, count + start)]
 
-    assert refresh_intervals(rows(80, False), 4, 1) == {True: 1, False: 1}
-    assert refresh_intervals(rows(80, True) + rows(80, False, start=80), 4, 1) == {True: 1.25, False: 5}
-    assert refresh_intervals(rows(20, True) + rows(120, False, start=20), 4, 1) == {True: 1, False: 2}
-    assert refresh_intervals(rows(120, True) + rows(20, False, start=120), 4, 1) == {True: 1.875, False: 1.25}
+    assert refresh_intervals(rows(120, False), 4, 1) == {True: 1, False: 1}
+    assert refresh_intervals(rows(120, True) + rows(120, False, start=120), 4, 1) == {True: 1.25, False: 5}
+    assert refresh_intervals(rows(30, True) + rows(180, False, start=30), 4, 1) == {True: 1, False: 2}
+    assert refresh_intervals(rows(180, True) + rows(30, False, start=180), 4, 1) == {True: 1.875, False: 1.25}
     mixed = rows(10, True) + rows(13, False, start=8) + rows(1, False, 'base')
     groups = due_batches(mixed, {True: 1, False: 1}, {}, {('solana', '19')}, NOW)
     assert len(groups) == 2

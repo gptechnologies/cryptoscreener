@@ -63,7 +63,7 @@ class Scanner:
         self.db = db
         self.db.set_watched_chains(db.load_watched_chains(), persist=False)
         self.api = PublicApi(settings)
-        self.quote_request_rate = min(4, settings.api_rate)
+        self.quote_request_rate = self.api.request_rate
         self.metadata_limiter = RateLimiter(min(1, settings.api_rate * .25))
         self.quote_inflight = set()
         self.quote_last_sent = {}
@@ -162,9 +162,9 @@ class Scanner:
             self.tasks.append(asyncio.create_task(self.trending_loop(), name='trending'))
 
     def effective_market_refresh(self):
-        rows = self.db.screener_market_rows() + self.db.watchlist_market_rows()
+        rows = self.db.screener_market_rows() + self.db.trending_market_rows() + self.db.watchlist_market_rows()
         return max(refresh_intervals(rows, self.api.monitoring_rate(), max(1, self.settings.qualified_refresh),
-                                     watch_share=100/160 if self.jupiter else .8).values())
+                                     watch_share=.25).values())
 
     async def stop(self):
         for task in self.tasks:
@@ -364,7 +364,7 @@ class Scanner:
                         self.db.record_discovery_identity(row, chain, market['pairAddress'], market=market)
                         self.db.retry_observation(row['view'], row['identifier'], 'Waiting for a valid pool creation time')
                         continue
-                    if self.db.resolve_trending(row, market['pairAddress'], created, market, self.settings.candidate_market_refresh):
+                    if self.db.resolve_trending(row, market['pairAddress'], created, market, max(1, self.settings.qualified_refresh)):
                         self.events.publish('candidate_updated')
                         self.events.publish('qualified_updated')
                     continue
@@ -634,12 +634,12 @@ class Scanner:
         return None
 
     def qualified_market_groups(self):
-        rows = self.db.screener_market_rows() + self.db.watchlist_market_rows()
+        rows = self.db.screener_market_rows() + self.db.trending_market_rows() + self.db.watchlist_market_rows()
         active = {(row['chain'], row['pair_address'], bool(row.get('watchlist_only'))) for row in rows}
         self.quote_last_sent = {key: timestamp for key, timestamp in self.quote_last_sent.items() if key in active}
         target = max(1, self.settings.qualified_refresh)
         intervals = refresh_intervals(rows, self.api.monitoring_rate(), target,
-                                      watch_share=100/160 if self.jupiter else .8)
+                                      watch_share=.25)
         return due_batches(rows, intervals, self.quote_last_sent, self.quote_inflight, now_ms()), max(intervals.values())
 
     def current_market_row(self, request, lane):
@@ -650,8 +650,10 @@ class Scanner:
         if not pair or pair['pair_address'] != request['pair_address'] or not self.db.is_chain_watched(pair['chain']):
             return None
         saved = pair['status'] == 'QUALIFIED' or pair['admitted_at'] is not None
+        if request.get('trending_monitor') and self.db.active_trending(pair['id']):
+            return pair
         if lane == 'candidate':
-            if self.db.market_row_active(pair['id']):
+            if (pair['chain'], pair['pair_address']) in self.quote_inflight or self.db.market_row_active(pair['id']):
                 return None
             return pair if self.db.active_trending(pair['id']) or (not saved and pair['staging_removed_at'] is None) else None
         if not self.db.market_row_active(pair['id']):
@@ -696,8 +698,8 @@ class Scanner:
                 changed = True
             else:
                 age = now_ms() - current['first_seen_at']
-                delay = (600 if age >= 3600000 else 300 if age >= 600000 else 60) if self.native else 60
-                self.db.market_missing(pair_id, delay)
+                missing_delay = (600 if age >= 3600000 else 300 if age >= 600000 else 60) if self.native else 60
+                self.db.market_missing(pair_id, missing_delay)
                 changed = True
         if changed:
             if markets:
@@ -748,7 +750,8 @@ class Scanner:
                     due = self.db.due_market(include_unresolved=True, lane=lane)
                     seen = {row['id'] for row in due}
                     due.extend(row for row in self.db.due_trending_market() if row['id'] not in seen)
-                    groups = chain_batches(due)
+                    monitored = {row['id'] for row in self.db.trending_market_rows()}
+                    groups = chain_batches(row for row in due if row['id'] not in monitored)
                     for group in groups:
                         await self.run_quote_batch(group, lane, self.settings.candidate_market_refresh)
                     await asyncio.sleep(1)
@@ -778,7 +781,7 @@ class Scanner:
         if candidate_errors:
             errors['candles'] = f"{candidate_errors} candidate(s) waiting for candle data; retrying automatically"
         market_refresh = self.effective_market_refresh()
-        market_stale_after_seconds = max(30, market_refresh * 3)
+        market_stale_after_seconds = max(60, market_refresh * 3)
         market_stale = self.db.conn.execute(
             f"""SELECT COUNT(*) FROM pairs p LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
             WHERE p.id IN ({MARKET_PAIR_IDS}) AND p.market_unavailable_since IS NULL
@@ -821,7 +824,7 @@ class Scanner:
             "thresholds": dict(zip(STAGES, self.settings.thresholds)),
             "market_refresh_seconds": market_refresh,
             "market_stale_after_seconds": market_stale_after_seconds,
-            "trending_stale_after_seconds": max(market_stale_after_seconds, self.settings.candidate_market_refresh * 1.5),
+            "trending_stale_after_seconds": market_stale_after_seconds,
             "market_target_seconds": self.settings.qualified_refresh,
             "discovery_interval_seconds": self.settings.discovery_interval,
             "candidate_backlog": self.db.conn.execute(

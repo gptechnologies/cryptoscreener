@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, Field
 
+from .pool_signals import attach_signals
 from .audit_indicators import colored_indicators
 from .chart_review import backup_before_review_migration
 from .config import settings
@@ -127,6 +128,7 @@ def create_app(config=settings):
                        include_watchlist: bool = False):
         result = {"candidates": app.state.db.candidates(candidate_limit) if include_candidates else [],
                   "qualified": qualified_rows(compact=True), "trending": app.state.db.trending_screener(), "health": await health()}
+        attach_signals(app.state.db.conn, result['qualified'], result['trending'])
         if config.scanner_source != 'helius':
             result['pending_sightings'] = app.state.db.pending_screener_sightings(
                 max(30_000, int(config.discovery_interval * 3000)))

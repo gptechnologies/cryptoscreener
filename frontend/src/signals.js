@@ -11,27 +11,38 @@ export function volumeRatio(pair) {
   return recent * (earlierMinutes / 5) / (hour - recent)
 }
 
-export function signalRows(trending, qualified, tracked, now, staleSeconds, trendingStale = staleSeconds) {
-  const trends = new Set(trending)
-  const current = pair => pair.preview || quoteState(pair, now, trends.has(pair) ? trendingStale : staleSeconds) === 'current'
-  const covered = trending.filter(pair => current(pair) && pair.price_usd > 0 && pair.vwap > 0
-    && (pair.preview || (pair.vwap_at && now - pair.vwap_at - minute <= 3 * minute)))
-  const above = covered.filter(pair => pair.price_usd > pair.vwap)
-    .map(pair => ({ ...pair, distance: (pair.price_usd / pair.vwap - 1) * 100 }))
-    .sort((a, b) => b.distance - a.distance)
-
+export function signalRows(trending, qualified, now, hidden = {}) {
   const pools = new Map()
-  for (const pair of [...tracked, ...qualified, ...trending]) {
-    if (!current(pair) || pair.intake_pending || pair.watchlist_added_at && !pair.source_pair_id) continue
-    pools.set(pairKey(pair), pair)
+  for (const [scope, pairs] of [['trending', trending], ['unpinned', qualified]]) {
+    for (const pair of pairs) {
+      if (pair.intake_pending || !pair.pair_address || (scope === 'unpinned' && pair.pinned_at)) continue
+      const key = pairKey(pair)
+      const entry = hidden[scope]?.[key]
+      if (entry && (entry.until === null || entry.until > now)) continue
+      const previous = pools.get(key)
+      if (!previous || pair.market_updated_at > (previous.market_updated_at || 0)) pools.set(key, pair)
+    }
   }
+
+  let covered = 0
+  const above = []
   const surging = []
   for (const pair of pools.values()) {
+    if (!(pair.price_usd > 0) || (!pair.preview && quoteState(pair, now, 60) !== 'current')) continue
+    if (pair.vwap_5m > 0 && (pair.preview || (pair.vwap_end && now - pair.vwap_end <= 90000))) {
+      covered++
+      if (pair.price_usd > pair.vwap_5m) {
+        above.push({ ...pair, distance: (pair.price_usd / pair.vwap_5m - 1) * 100 })
+      }
+    }
+    if (!(pair.prior_high_5m > 0 && pair.price_usd > pair.prior_high_5m
+        && pair.price_change_5m > 0 && pair.volume_m5 >= 1000)) continue
     const ratio = volumeRatio(pair)
     if (ratio >= 2) surging.push({ ...pair, ratio })
   }
+  above.sort((a, b) => b.distance - a.distance)
   surging.sort((a, b) => b.ratio - a.ratio || b.volume_m5 - a.volume_m5)
-  return { above, surging, covered: covered.length }
+  return { above, surging, covered, total: pools.size }
 }
 
 export function selectWatchRows(ids, selected, anchor, id, range, toggle) {

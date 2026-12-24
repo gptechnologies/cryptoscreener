@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 import httpx
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 
-from .db import TRENDING_24H, now_ms
+from .db import MARKET_BATCH_SIZE, TRENDING_24H, now_ms
 from .config import Settings
 from .browser_runtime import ensure_local_chrome
 from .providers.quote_budget import PoolCache, QuoteBudget
@@ -87,6 +87,13 @@ class RateLimiter:
             self.next_at = loop.time() + self.spacing
 
 
+class MarketQuote(dict):
+    """Keep the provider observation time through intake cache reuse, outside JSON."""
+    def __init__(self, pool, asof):
+        super().__init__(pool)
+        self.asof = asof
+
+
 class PairQuotes(list):
     def __init__(self, pairs, cache_seconds):
         super().__init__(pairs)
@@ -112,8 +119,8 @@ _monitoring_request = ContextVar('monitoring_request', default=False)
 
 class PublicApi:
     def __init__(self, settings: Settings):
-        # Leave headroom beneath the documented 300 requests/minute ceiling.
-        self.request_rate = min(settings.api_rate, 4)
+        # All lanes share this 300 requests/minute ceiling.
+        self.request_rate = min(settings.api_rate, 5)
         self.limiter = RateLimiter(self.request_rate)
         self.budget = QuoteBudget() if settings.scanner_source == 'jupiter' else None
         self.cache = PoolCache() if self.budget else None
@@ -125,7 +132,7 @@ class PublicApi:
         await self.client.aclose()
 
     def usage(self):
-        return dict(self.budget.usage(), cache_hits=self.cache.hits) if self.budget else {}
+        return dict(self.budget.usage(), cache_hits=self.cache.hits, total_limit=self.request_rate * 60) if self.budget else {}
 
     def check_cooldown(self):
         if self.blocked_until > asyncio.get_running_loop().time():
@@ -156,6 +163,17 @@ class PublicApi:
             self.blocked_until = max(self.blocked_until, loop.time() + 15)
         response.raise_for_status()
         data = response.json()
+        if with_cache or lane == 'discovery':
+            pools = data.get('pairs') if isinstance(data, dict) else data
+            if isinstance(pools, list):
+                try:
+                    age = max(0, int(response.headers.get('age', 0)))
+                except ValueError:
+                    age = 0
+                asof = now_ms() // 1000 * 1000 - age * 1000
+                for index, pool in enumerate(pools):
+                    if isinstance(pool, dict):
+                        pools[index] = MarketQuote(pool, asof)
         return (data, remaining_cache_seconds(response.headers)) if with_cache else data
 
     def prune_other_requests(self):
@@ -164,8 +182,6 @@ class PublicApi:
             self.other_requests.popleft()
 
     def monitoring_rate(self):
-        if self.budget:
-            return min(self.budget.rates['monitoring']/60, self.request_rate * 160/220)
         self.prune_other_requests()
         return max(self.request_rate / 20, self.request_rate - len(self.other_requests) / 10)
 
@@ -179,8 +195,8 @@ class PublicApi:
     async def pairs(self, chain: str, addresses: list[str]) -> list[dict]:
         if not addresses:
             return []
-        if len(addresses) > 20:
-            raise ValueError("Pair batches must contain at most 20 addresses")
+        if len(addresses) > MARKET_BATCH_SIZE:
+            raise ValueError(f"Pair batches must contain at most {MARKET_BATCH_SIZE} addresses")
         if not CHAIN_ID.fullmatch(chain) or any(not POOL_ID.fullmatch(address) for address in addresses):
             raise ValueError('Invalid chain or pool identifier')
         path = f"/latest/dex/pairs/{chain}/{','.join(quote(address, safe='') for address in addresses)}"

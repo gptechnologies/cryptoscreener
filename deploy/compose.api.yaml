@@ -2,6 +2,7 @@ services:
   scanner:
     environment:
       SCANNER_SOURCE: "jupiter"
+      API_REQUESTS_PER_SECOND: "${API_REQUESTS_PER_SECOND:-5}"
       PUMPPORTAL_MIGRATIONS: "true"
       DISCOVERY_INTERVAL_SECONDS: "20"
   proxy:
