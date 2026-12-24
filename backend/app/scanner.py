@@ -10,7 +10,7 @@ from .audit_valuation import dexscreener_quote
 from .config import Settings, MIN_LIQUIDITY_USD
 from .db import (
     MARKET_BATCH_SIZE, SCREENER_MEMBERSHIP, STAGING_AGE_MS, STAGING_GRACE_MS, MARKET_PAIR_IDS,
-    TRENDING_24H, INTAKE_AGE_MISMATCH, INTAKE_LOW_LIQUIDITY, Database, now_ms,
+    TRENDING_24H, LOW_LIQUIDITY_REASON, INTAKE_AGE_MISMATCH, INTAKE_LOW_LIQUIDITY, Database, now_ms,
 )
 from .dexscreener import TRENDING_INTERVAL, BrowserSource, PublicApi, FirstCandleUnavailable, RateLimiter, valid_pool
 from .discovery_history import nonnegative_number
@@ -267,7 +267,7 @@ class Scanner:
         liquidity = (market.get('liquidity') or {}).get('usd')
         if (isinstance(liquidity, (int, float)) and not isinstance(liquidity, bool)
                 and math.isfinite(liquidity) and 0 <= liquidity < MIN_LIQUIDITY_USD):
-            self.db.fail(pair['id'])
+            self.db.fail(pair['id'], LOW_LIQUIDITY_REASON)
             if self.streaming:
                 self.streaming.unregister_pair(pair['pair_address'])
             self.events.publish('candidate_removed')
@@ -545,7 +545,7 @@ class Scanner:
                     elif pair['admitted_at'] is not None or pair['trending_only']:
                         self.db.below_candle_thresholds(pair_id)
                     else:
-                        self.db.fail(pair_id)
+                        self.db.fail(pair_id, 'below_thresholds')
                     logger.info("PAIR_%s pair=%s", "UNVERIFIED" if pair.get("history_incomplete") else "FAILED", pair["pair_address"])
                     self.events.publish("candidate_removed")
                     if pair['admitted_at'] is not None:

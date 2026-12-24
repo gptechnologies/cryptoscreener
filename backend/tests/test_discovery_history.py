@@ -179,3 +179,86 @@ def test_browse_archive_after_removal_and_search_sort_before_paging(tmp_path, mo
         for key in ('symbol', 'pair_age', 'market_cap', 'liquidity_usd', 'price_change_5m', 'price_change_1h'):
             assert browse(sort=key)['total'] == 3
         assert client.get('/api/discovery-history?sort=unknown').status_code == 422
+
+
+def test_timeline_keeps_sources_and_manual_transitions_after_deletion(tmp_path, monkeypatch):
+    monkeypatch.setattr(Scanner, 'start', lambda self: None)
+    config = replace(Settings(), database_path=tmp_path / 'history.db')
+    db = Database(config.database_path)
+    stamp = now_ms()
+    monkeypatch.setattr('app.db.now_ms', lambda: stamp)
+    pair_id = admit(db, quote(volume=10000))
+    stamp += 1000
+    db.observe('1h', 'solana/'+POOL, 'TST', 100)
+    db.record_candle(pair_id, '1m', stamp-120000, 0, True)
+    db.record_candle(pair_id, '5m', stamp-120000, 15200, True)
+    db.qualify(pair_id, '5m', 15200)
+    db.set_pinned(pair_id, True)
+    stamp += 1000
+    db.set_pinned(pair_id, False)
+    stamp += 1000
+    assert db.add_to_watchlist(pair_id)
+    entry_id = db.watchlist_rows()[0]['id']
+    stamp += 1000
+    assert db.remove_watchlist(entry_id)
+    stamp += 1000
+    assert db.add_to_watchlist(pair_id)
+    stamp += 1000
+    db.set_market(pair_id, quote(volume=40000), 0)
+    assert db.delete_qualified(pair_id)
+    db.close()
+    with TestClient(create_app(config)) as client:
+        url = '/api/discovery-history/timeline'
+        timeline = client.get(url, params=dict(chain='solana', pool=POOL)).json()
+        assert timeline['locations'] == ['Watchlist']
+        assert timeline['latest']['volume_h24'] == 40000
+        assert timeline['candles'] == {'1m': 0, '5m': 15200, '1h': None}
+        events = timeline['events']
+        assert [e['at'] for e in events] == sorted(e['at'] for e in events)
+        assert [e['kind'] for e in events] == ['created', 'discovered', 'quote', 'admitted', 'seen',
+            'qualified', 'pinned', 'unpinned', 'tracked', 'untracked', 'tracked', 'removed']
+        assert events[-1]['reason'] == 'manual'
+        assert client.get(url, params=dict(chain='base', pool=POOL)).status_code == 404
+        assert client.get(url, params=dict(chain='solana', pool=POOL.lower())).status_code == 404
+
+
+def test_timeline_distinguishes_volume_exit_from_ongoing_trending_and_tracking(tmp_path, monkeypatch):
+    from app.pair_timeline import pair_timeline
+    path = tmp_path / 'history.db'
+    db = Database(path)
+    stamp = now_ms()
+    monkeypatch.setattr('app.pair_timeline.now_ms', lambda: stamp)
+    market = quote(volume=100001)
+    pid = admit(db, market)
+    db.observe('trending_24h', 'solana/'+POOL, 'TST', 100)
+    db.resolve_trending(db.due_observations(trending=True)[0], POOL, market['pairCreatedAt'])
+    db.set_market(pid, quote(volume=1000001), 0)
+    timeline = pair_timeline(path, 'solana', POOL)
+    assert timeline['locations'] == ['24H Trending Pairs', 'Tracked Pools']
+    assert any(e['reason'] == 'promoted_to_watchlist' for e in timeline['events'])
+    db.set_market(pid, quote(volume=100000, liquidity=3000), 0)
+    timeline = pair_timeline(path, 'solana', POOL)
+    assert timeline['locations'] == [] and timeline['trending_block'] == 'low_volume'
+    assert any(e['kind'] == 'untracked' and e['reason'] == 'liquidity_below_5000' for e in timeline['events'])
+    stamp += 86400000
+    assert pair_timeline(path, 'solana', POOL)['events'][-1]['kind'] == 'age_cutoff'
+    db.close()
+
+
+def test_timeline_does_not_invent_missing_legacy_outcomes(tmp_path):
+    from app.pair_timeline import pair_timeline
+    path = tmp_path / 'history.db'
+    db = Database(path)
+    db.observe('5m', 'solana/'+POOL, 'TST', 100)
+    db.retry_observation('5m', 'solana/'+POOL, 'Waiting for liquidity')
+    timeline = pair_timeline(path, 'solana', POOL)
+    assert timeline['intake'] == {'status': 'pending', 'last_error': 'Waiting for liquidity'}
+    assert timeline['locations'] == [] and timeline['latest'] is None
+    assert [e['kind'] for e in timeline['events']] == ['discovered']
+    with db.transaction():
+        db.conn.execute('DELETE FROM discovery_observations')
+        db.conn.execute("INSERT INTO ignored_pairs(chain,discovery_key,ignored_at) VALUES ('solana',?,?)", (POOL, now_ms()))
+    timeline = pair_timeline(path, 'solana', POOL)
+    assert timeline['events'][-1]['kind'] == 'removed'
+    assert timeline['events'][-1]['reason'] is None and timeline['intake'] is None
+    db.close()

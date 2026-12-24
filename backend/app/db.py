@@ -629,6 +629,14 @@ class Database:
             self._add_watchlist(pair_id, 'manual')
             snapshot = self._watchlist_snapshot(pair_id)
             timestamp = now_ms()
+            # Preserve the previous membership before restoration overwrites its dates.
+            previous = self.conn.execute("""SELECT * FROM watchlist WHERE chain=? AND pair_address=?
+                AND (removed_at IS NOT NULL OR reason!='manual')""", (snapshot['chain'], snapshot['pair_address'])).fetchone()
+            if previous:
+                key = previous['chain'], previous['pair_address']
+                self.history.transition(*key, previous['added_at'], 'tracked', previous['reason'])
+                if previous['removed_at']:
+                    self.history.transition(*key, previous['removed_at'], 'untracked', previous['removal_reason'])
             restored = self.conn.execute("""UPDATE watchlist SET removed_at=NULL, removal_reason=NULL,
                 added_at=?, reason='manual', snapshot=?, next_market_refresh_at=0
                 WHERE chain=? AND pair_address=? AND (removed_at IS NOT NULL OR reason!='manual')""",
@@ -919,12 +927,12 @@ class Database:
         row = self.conn.execute('SELECT audit_quote_json FROM qualified_market_snapshot WHERE pair_id=?', (pair_id,)).fetchone()
         return json.loads(row[0]) if row and row[0] else None
 
-    def fail(self, pair_id: int):
+    def fail(self, pair_id: int, reason='failed_checks'):
         row = self.get_pair(pair_id)
         if not row:
             return
         with self.transaction():
-            self._remove_pair(pair_id)
+            self._remove_pair(pair_id, reason)
         self.ignored_pairs.add((row["chain"], row["discovery_key"]))
 
     def mark_history_incomplete(self, pair_id: int):
@@ -941,7 +949,15 @@ class Database:
             self.conn.execute("""UPDATE pairs SET status='FAILED', last_error=NULL, updated_at=?
                 WHERE id=? AND (admitted_at IS NOT NULL OR trending_only=1)""", (now_ms(), pair_id))
 
-    def _remove_pair(self, pair_id: int):
+    def _remove_pair(self, pair_id: int, reason='manual'):
+        pair = self.get_pair(pair_id)
+        if pair:
+            if pair['pinned_at']:
+                self.history.transition(pair['chain'], pair['pair_address'], pair['pinned_at'], 'pinned')
+            last = self.conn.execute("""SELECT updated_at AS market_updated_at, market_cap, liquidity_usd, volume_h24
+                FROM qualified_market_snapshot WHERE pair_id=?""", (pair_id,)).fetchone()
+            self.history.transition(pair['chain'], pair['pair_address'], now_ms(), 'removed', reason,
+                                    json.dumps(dict(last)) if last else None)
         saved = self.conn.execute("""SELECT id FROM watchlist WHERE removed_at IS NULL
             AND (chain, pair_address)=(SELECT chain, pair_address FROM pairs WHERE id=?)""", (pair_id,)).fetchone()
         if saved:
@@ -962,13 +978,18 @@ class Database:
 
     def set_pinned(self, pair_id: int, pinned: bool):
         with self.transaction():
+            previous = self.get_pair(pair_id)
+            timestamp = now_ms()
             self.conn.execute(
                 f"""UPDATE pairs SET pinned_at=CASE WHEN ? THEN COALESCE(pinned_at, ?) ELSE NULL END
-                WHERE id=? AND {VISIBLE_SCREENER}""", (pinned, now_ms(), pair_id)
+                WHERE id=? AND {VISIBLE_SCREENER}""", (pinned, timestamp, pair_id)
             )
             row = self.conn.execute(
                 f"SELECT id,pinned_at FROM pairs WHERE id=? AND {VISIBLE_SCREENER}", (pair_id,)
             ).fetchone()
+            if row and previous['pinned_at'] and not pinned:
+                self.history.transition(previous['chain'], previous['pair_address'], previous['pinned_at'], 'pinned')
+                self.history.transition(previous['chain'], previous['pair_address'], timestamp, 'unpinned')
         return dict(row) if row else None
 
     def delete_qualified(self, pair_id: int) -> bool:

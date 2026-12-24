@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, Field
 
+from .pair_timeline import pair_timeline
 from .pool_signals import attach_signals
 from .audit_indicators import colored_indicators
 from .chart_review import backup_before_review_migration
@@ -148,6 +149,14 @@ def create_app(config=settings):
         if sort not in HISTORY_SORT_FIELDS:
             raise HTTPException(status_code=422, detail='Unknown discovery history sort column')
         return history_page(config.database_path, q, sort, direction, page, limit)
+
+    @app.get('/api/discovery-history/timeline')
+    def discovery_timeline(chain: str = Query(min_length=1, max_length=64),
+                           pool: str = Query(min_length=1, max_length=256)):
+        timeline = pair_timeline(config.database_path, chain, pool)
+        if timeline is None:
+            raise HTTPException(status_code=404, detail='Discovery record unavailable')
+        return timeline
 
     @app.get('/api/discovery-history.csv')
     async def export_history(start_date: Optional[date] = Query(None, alias='from'),

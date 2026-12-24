@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import Icon from './components/Icon.jsx'
+import PairTimeline from './components/PairTimeline.jsx'
 import ChainSelector from './components/ChainSelector.jsx'
 import LiquidityAuditReport from './components/LiquidityAuditReport.jsx'
 import ScannerWorkspace from './components/ScannerWorkspace.jsx'
@@ -44,8 +45,9 @@ const watchlistReasons = { trending: 'Trending 24H match', survival: 'Passed the
 const SIDEBAR_KEY = 'chainIdeasSidebarCollapsed'
 
 function readPage() {
-  const [page, id] = window.location.hash.slice(1).split('/')
+  const [page, id, pool] = window.location.hash.slice(1).split('/')
   return { view: Object.hasOwn(PAGE_TITLES, page) ? page : 'workspace',
+    historyTarget: page === 'discovery' && /^[a-z0-9-]{1,64}$/.test(id || '') && /^[A-Za-z0-9_.:~-]{1,200}$/.test(pool || '') ? { chain: id, pool } : null,
     tradeTarget: page === 'examples' && /^[1-9][0-9]*$/.test(id) ? Number(id) : null }
 }
 
@@ -236,12 +238,11 @@ function BasicPairDetails({ pair, streaming = false, now, id, columnCount }) {
   ] : [
     ['Chain', pair.chain],
     ['Exchange', venueName(pair.dex_id) || '—'],
-    ['Discovered · Eastern', discoveryTime(pair.discovered_at)],
-    ['First quote · Eastern', discoveryTime(pair.initial_quote_at)],
   ]
   return <TableRow className="screener-details-row"><TableCell colSpan={columnCount}>
     <section id={id} className="screener-details" aria-label={`Details for ${token}`}>
       <strong className="detail-token-name">{token}{pair.name && pair.name !== token ? ` · ${pair.name}` : ''}</strong>
+      {!streaming && <PairTimeline api={API} pair={pair} watchlistReasons={watchlistReasons} />}
       <dl className="pair-facts">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       {(pair.last_error || pair.error) && <p>{pair.last_error || pair.error}</p>}
       <dl className="pair-addresses">
@@ -278,11 +279,11 @@ function ColumnSortButton({ column, sort, onSort }) {
   </button>
 }
 
-function DiscoveryHistoryTable({ preview, active, onAddExample }) {
-  const [{ query, sort, page }, setControls] = useState(() => initialPanelState('discovery'))
+function DiscoveryHistoryTable({ preview, active, onAddExample, target }) {
+  const [{ query, sort, page }, setControls] = useState(() => ({ ...initialPanelState('discovery'), query: target?.pool || '' }))
   const [revision, setRevision] = useState(0)
   const [response, setResponse] = useState(null)
-  const [expanded, setExpanded] = useState(null)
+  const [expanded, setExpanded] = useState(target ? `${target.chain}/${target.pool}` : null)
   const scroll = useRef(null)
   const term = query.trim()
   const params = new URLSearchParams({ q: term, sort: sort.key, direction: sort.direction, page, limit: PAGE_SIZE }).toString()
@@ -362,10 +363,13 @@ function DiscoveryHistoryTable({ preview, active, onAddExample }) {
         return <React.Fragment key={key}><TableRow className="screener-summary-row">
           <ExpandableTokenCell className="screener-token" token={token} expanded={expanded === key} detailsId={detailsId}
             onExpand={() => setExpanded(expanded === key ? null : key)}>
-            <div className="token-identity"><CopyTokenButton token={token} contract={pair.token_address} />
+            <div className="history-identity">
+              <span className="timeline-chevron" title={expanded === key ? 'Collapse timeline' : 'Show pair timeline'}><Icon name="chevron" size={15} /></span>
+              <div className="token-identity"><CopyTokenButton token={token} contract={pair.token_address} />
               <span className="token-venue">{[pair.chain.toUpperCase(), venueName(pair.dex_id)].filter(Boolean).join(' · ')}</span>
               {onAddExample && <RowActionsMenu id={key} token={token} pair={pair} scope="discovery"
                 onDetails={() => setExpanded(expanded === key ? null : key)} onAddExample={() => onAddExample(pair, 'discovery')} />}
+              </div>
             </div>
           </ExpandableTokenCell>
           <TableCell>{discoveryTime(pair.discovered_at)}</TableCell>
@@ -848,7 +852,7 @@ export default function App() {
   const [layout, setLayout] = useState(() => loadWorkspaceLayout(DEFAULT_WORKSPACE_LAYOUT))
   useEffect(() => saveWorkspaceLayout(layout), [layout])
   const [showDetails, setShowDetails] = useState(false)
-  const [{ view, tradeTarget }, setPage] = useState(readPage)
+  const [{ view, tradeTarget, historyTarget }, setPage] = useState(readPage)
   const [visited, setVisited] = useState(() => new Set(['workspace', readPage().view]))
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -1393,7 +1397,7 @@ export default function App() {
         pairs={watchlistPairs ?? EMPTY_ROWS} loading={watchlistPairs === null && !offline} onDelete={deleteWatchlist} />
     </main>}
     {(view === 'discovery' || visited.has('discovery')) && <main className="tables-layout view-discovery" hidden={view !== 'discovery'}>
-      <div className="discovery-section"><DiscoveryHistoryTable preview={preview} active={view === 'discovery'}
+      <div className="discovery-section"><DiscoveryHistoryTable key={historyTarget ? `${historyTarget.chain}/${historyTarget.pool}` : 'all'} target={historyTarget} preview={preview} active={view === 'discovery'}
         onAddExample={preview ? undefined : addTradeExample} /></div>
     </main>}
     {view === 'examples' && <main className="tables-layout view-examples">

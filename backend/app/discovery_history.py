@@ -28,10 +28,17 @@ CREATE TABLE IF NOT EXISTS discovery_history_sources (
     chain TEXT NOT NULL, pool_address TEXT NOT NULL, source TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
     PRIMARY KEY (chain, pool_address, source)
 );
+CREATE TABLE IF NOT EXISTS discovery_transitions (
+    chain TEXT NOT NULL, pool_address TEXT NOT NULL, occurred_at INTEGER NOT NULL,
+    kind TEXT NOT NULL, reason TEXT, last_quote TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_discovery_transitions ON discovery_transitions(chain, pool_address, occurred_at);
 CREATE TABLE IF NOT EXISTS discovery_history_aliases (
     chain TEXT NOT NULL, identifier TEXT NOT NULL, pool_address TEXT NOT NULL,
     PRIMARY KEY (chain, identifier)
 );
+CREATE INDEX IF NOT EXISTS idx_history_alias_pool ON discovery_history_aliases(chain, pool_address);
+CREATE INDEX IF NOT EXISTS idx_observation_identity ON discovery_observations(identifier,last_seen_at);
 """
 
 
@@ -96,10 +103,16 @@ class DiscoveryHistory:
                         WHERE chain=:chain AND pool_address=:target
                         AND (initial_quote_captured=0 OR :initial_quote_at < initial_quote_at)''',
                                       {**dict(old), 'target': address})
+                self.conn.execute('UPDATE discovery_transitions SET pool_address=? WHERE chain=? AND pool_address=?',
+                                  (address, chain, identifier))
                 self.conn.execute('DELETE FROM discovery_history_sources WHERE chain=? AND pool_address=?', (chain, identifier))
                 self.conn.execute('DELETE FROM discovery_history WHERE chain=? AND pool_address=?', (chain, identifier))
             self.conn.execute('INSERT OR IGNORE INTO discovery_history_aliases VALUES (?, ?, ?)', (chain, identifier, address))
         self.see(chain, address, None, verified=True)
+
+    def transition(self, chain, address, stamp, kind, reason=None, last_quote=None):
+        self.conn.execute('INSERT INTO discovery_transitions VALUES (?,?,?,?,?,?)',
+                          (chain, address, stamp, kind, reason, last_quote))
 
     def fill(self, chain, address, **fields):
         fields = {field: value for field, value in fields.items() if value is not None}
