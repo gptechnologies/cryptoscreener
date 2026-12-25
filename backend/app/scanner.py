@@ -9,7 +9,7 @@ import re
 from .audit_valuation import dexscreener_quote
 from .config import Settings, MIN_LIQUIDITY_USD
 from .db import (
-    MARKET_BATCH_SIZE, SCREENER_MEMBERSHIP, STAGING_AGE_MS, STAGING_GRACE_MS, MARKET_PAIR_IDS,
+    MARKET_BATCH_SIZE, SCREENER_MEMBERSHIP, STAGING_AGE_MS, STAGING_GRACE_MS, STAGING_QUOTE_MAX_AGE_MS, MARKET_PAIR_IDS,
     TRENDING_24H, LOW_LIQUIDITY_REASON, INTAKE_AGE_MISMATCH, INTAKE_LOW_LIQUIDITY, Database, now_ms,
 )
 from .dexscreener import TRENDING_INTERVAL, BrowserSource, PublicApi, FirstCandleUnavailable, RateLimiter, valid_pool
@@ -596,19 +596,19 @@ class Scanner:
         timestamp = now_ms()
         for pair in self.db.expired_staging_rows():
             pair_id = pair['id']
-            if self.db.evaluate_staging_quote(pair_id):
-                self.staging_changed(pair_id)
-                continue
             if pair_id in self.inflight:
                 continue
-            checkpoint = pair['pair_created_at'] + STAGING_AGE_MS
-            pending = pair['status'] not in ('QUALIFIED', 'FAILED', 'UNVERIFIED')
-            quote_pending = (not pair['quote_at'] or pair['quote_at'] < checkpoint
-                             or pair['market_unavailable_since'] or nonnegative_number(pair['volume_h24']) is None)
-            deadline = max(checkpoint + STAGING_GRACE_MS, pair['staging_review_until'] or 0)
-            if (pending or quote_pending) and timestamp < deadline:
+            if self.db.evaluate_staging_quote(pair_id, review_age=True):
+                self.staging_changed(pair_id)
                 continue
-            reason = 'age_limit_checks_unavailable' if pending or quote_pending else 'age_limit'
+            checkpoint = pair['pair_created_at'] + STAGING_AGE_MS
+            quote_pending = (not pair['identity_verified'] or not pair['quote_at'] or pair['quote_at'] < checkpoint
+                             or timestamp - pair['quote_at'] > STAGING_QUOTE_MAX_AGE_MS or pair['market_unavailable_since']
+                             or nonnegative_number(pair['liquidity_usd']) is None)
+            deadline = max(checkpoint + STAGING_GRACE_MS, pair['staging_review_until'] or 0)
+            if quote_pending and timestamp < deadline:
+                continue
+            reason = 'age_limit_checks_unavailable' if quote_pending else 'watchlist_dismissed'
             if self.db.exit_staging(pair_id, reason):
                 self.staging_changed(pair_id)
 

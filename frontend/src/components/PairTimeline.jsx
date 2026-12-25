@@ -1,9 +1,12 @@
+import { inWatchlist } from '../triage.js'
 import React, { useEffect, useState } from 'react'
 import { dateTime, discoveryTime } from '../formatting.js'
 import { Button } from './ui.jsx'
 
 const sources = { '5m': '5m volume filter', '1h': '1h volume filter', combined: 'Combined volume filter', trending_24h: '24H Trending' }
 const exits = {
+  hour_liquidity_passed: 'Continued in Watchlist after the one-hour liquidity check',
+  watchlist_dismissed: 'Previously removed from Watchlist',
   age_limit: 'Reached the one-hour pool age limit',
   age_limit_checks_unavailable: 'Age limit reached with checks still incomplete',
   promoted_to_watchlist: 'Moved to tracking after reaching $1M in 24h volume',
@@ -30,7 +33,7 @@ function describe({ kind, reason }, data, watchlistReasons) {
     case 'qualified': return ['Passed volume verification', [reason && reason + ' candle', volume != null && money(volume)].filter(Boolean).join(' · ')]
     case 'exited': return ['Left New Pair Volume', exit || 'Reason unavailable']
     case 'removed': return ['Removed from scanner', exit || 'Reason unavailable']
-    case 'tracked': return [reason === 'manual' ? 'Added to Watchlist' : 'Added to Tracked Pools', watchlistReasons[reason] || readable(reason)]
+    case 'tracked': return [inWatchlist(reason) ? 'Added to Watchlist' : 'Added to Tracked Pools', watchlistReasons[reason] || readable(reason)]
     case 'untracked': return ['Tracking ended', exit || 'Reason unavailable']
     case 'pinned': return ['Pinned in Volume']
     case 'unpinned': return ['Unpinned in Volume']

@@ -22,11 +22,11 @@ export function contractFor(pair) {
   return pair.token_address?.trim() || null
 }
 
-export function listRows(scope, { qualified, trending, manual, hidden, now, offline }) {
+export function listRows(scope, { qualified, trending, watchlist, hidden, now, offline }) {
   if (scope === 'above' || scope === 'surging') {
     return offline ? [] : signalRows(trending, qualified, now, hidden)[scope]
   }
-  const pairs = scope === 'watchlist' ? manual : scope === 'trending' ? trending : qualified
+  const pairs = scope === 'watchlist' ? watchlist : scope === 'trending' ? trending : qualified
   const { visiblePairs } = selectScreener(pairs, { scope, now, pageSize: null })
   const excluded = hidden?.[scope]
   if (!excluded) return visiblePairs

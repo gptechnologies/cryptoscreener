@@ -23,6 +23,7 @@ UNAVAILABLE_WATCHLIST_REASON = 'quote_unavailable_age_24h'
 WATCHLIST_VOLUME_USD = 1_000_000
 TRENDING_FILTER = 't.pair_created_at > ? AND t.pair_created_at <= ? AND m.volume_h24 > 100000'
 STAGING_GRACE_MS = 10 * 60_000
+STAGING_QUOTE_MAX_AGE_MS = 180_000
 INTAKE_AGE_MISMATCH = 'Pool age conflicts with observed filtered view'
 INTAKE_LOW_LIQUIDITY = f'Waiting for liquidity of at least ${MIN_LIQUIDITY_USD:,}'
 
@@ -572,30 +573,41 @@ class Database:
             self.history.fill(row['chain'], row['pair_address'], screener_removed_at=timestamp, screener_removal_reason=reason)
             return True
 
-    def evaluate_staging_quote(self, pair_id):
+    def evaluate_staging_quote(self, pair_id, *, review_age=False):
         row = self.conn.execute(f"""SELECT m.liquidity_usd, m.volume_h24, m.updated_at AS quote_at,
-            p.identity_verified, p.market_unavailable_since,
+            p.identity_verified, p.market_unavailable_since, p.pair_created_at,
             EXISTS (SELECT 1 FROM watchlist w WHERE w.chain=p.chain AND w.pair_address=p.pair_address
                 AND w.removed_at IS NOT NULL) AS dismissed
             FROM pairs p JOIN qualified_market_snapshot m ON m.pair_id=p.id
             WHERE p.id=? AND {visible_screener('p')} AND p.pinned_at IS NULL""", (pair_id,)).fetchone()
-        if not row or row['market_unavailable_since'] or now_ms() - row['quote_at'] > 180_000:
+        if not row or row['market_unavailable_since'] or now_ms() - row['quote_at'] > STAGING_QUOTE_MAX_AGE_MS:
             return False
         volume = nonnegative_number(row['volume_h24'])
         liquidity = nonnegative_number(row['liquidity_usd'])
-        if (row['identity_verified'] and not row['dismissed'] and volume is not None
-                and volume >= WATCHLIST_VOLUME_USD and liquidity is not None
-                and liquidity >= MIN_LIQUIDITY_USD):
+        if liquidity is None:
+            return False
+        if liquidity < MIN_LIQUIDITY_USD:
+            return self.exit_staging(pair_id, LOW_LIQUIDITY_REASON)
+        if not row['identity_verified'] or row['dismissed']:
+            return False
+        # The first post-hour quote takes precedence if it also crosses $1M.
+        exceptional = volume is not None and volume >= WATCHLIST_VOLUME_USD
+        created = row['pair_created_at']
+        if (review_age or exceptional) and created and created > 0 and row['quote_at'] >= created + STAGING_AGE_MS:
+            with self.transaction():
+                if not self.exit_staging(pair_id, 'hour_liquidity_passed'):
+                    return False
+                self._add_watchlist(pair_id, 'survival')
+                return True
+        if exceptional:
             with self.transaction():
                 self._add_watchlist(pair_id, 'exceptional_volume')
                 return self.exit_staging(pair_id, 'promoted_to_watchlist', promoted=True)
-        if liquidity is not None and liquidity < MIN_LIQUIDITY_USD:
-            return self.exit_staging(pair_id, LOW_LIQUIDITY_REASON)
         return False
 
     def expired_staging_rows(self):
-        return self.conn.execute(f"""SELECT p.id, p.status, p.pair_created_at, p.staging_review_until,
-            p.market_unavailable_since, m.updated_at AS quote_at, m.volume_h24
+        return self.conn.execute(f"""SELECT p.id, p.pair_created_at, p.staging_review_until,
+            p.market_unavailable_since, m.updated_at AS quote_at, m.liquidity_usd, p.identity_verified
             FROM pairs p INDEXED BY idx_pairs_visible LEFT JOIN qualified_market_snapshot m ON m.pair_id=p.id
             WHERE {visible_screener('p')} AND p.pinned_at IS NULL AND p.pair_created_at>0
             AND p.pair_created_at <= ?""" + self.watch_clause('p.chain'),

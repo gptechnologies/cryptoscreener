@@ -76,7 +76,7 @@ def pair_timeline(path, chain, pool):
             add(watch['added_at'], 'tracked', watch['reason'])
             add(watch['removed_at'], 'untracked', watch['removal_reason'])
             if watch['removed_at'] is None:
-                locations.append('Watchlist' if watch['reason'] == 'manual' else 'Tracked Pools')
+                locations.append('Watchlist' if watch['reason'] in ('manual', 'survival') else 'Tracked Pools')
 
         # Archived watchlist snapshots may outlive the corresponding pairs row.
         latest = None

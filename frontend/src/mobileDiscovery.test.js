@@ -1,3 +1,4 @@
+import { inWatchlist } from './triage.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { contractFor, filterRows, listRows, nextPage, pinTarget, scanners, swipeDirection } from './mobileDiscovery.js'
@@ -9,7 +10,7 @@ const pair = { chain: 'solana', id: 1, symbol: 'PAIR', pair_address: 'pool', tok
   volume_m5: 5000, volume_h1: 15000 }
 const other = { ...pair, id: 2, chain: 'base', token_address: 'other', pinned_at: now }
 const entry = { ...pair, id: 2, source_pair_id: 1, watchlist_added_at: now }
-const data = { qualified: [pair, other], trending: [pair], manual: [entry], now }
+const data = { qualified: [pair, other], trending: [pair], watchlist: [entry], now }
 
 test('swipes wrap through six lists, ignoring short drags and vertical scrolling', () => {
   assert.deepEqual(scanners.map(s => s.scope), ['unpinned','trending','above','surging','pinned','watchlist'])
@@ -44,4 +45,10 @@ test('membership, local search and both signal inputs remain independent', () =>
     assert.equal(listRows(scope, { ...data, offline: true }).length, 0)
     assert.equal(listRows(scope, { ...data, now: now + 90000 }).length, 0)
   }
+})
+
+test('desktop and phone Watchlists include hourly survivors alongside manual entries', () => {
+  assert.equal(inWatchlist('survival'), true)
+  assert.equal(inWatchlist('manual'), true)
+  assert.equal(inWatchlist('exceptional_volume'), false)
 })

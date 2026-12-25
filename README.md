@@ -18,7 +18,7 @@ The VPS downloads that commit from GitHub, backs up any existing deployment, sta
 
 Open the existing HTTPS scanner address in Safari and use the same website login. To launch directly from the Home Screen, open the root URL, choose Share → Add to Home Screen, enable Open as Web App and tap Add. Access still follows the server's login and network rules. The phone needs an internet connection.
 
-Swipe left or right through New Pair Volume, 24H Trending Pairs, Above 5M VWAP, 5M Highs + Volume, Pinned and Watchlist. Tap Discovery to jump to a list. Watchlist matches the manual desktop sidebar list. Tap a token to copy its contract address or use its chart button for five-minute candles and available actions. Pins and Watchlist additions sync through the server.
+Swipe left or right through New Pair Volume, 24H Trending Pairs, Above 5M VWAP, 5M Highs + Volume, Pinned and Watchlist. Tap Discovery to jump to a list. Watchlist matches the desktop sidebar, including one-hour liquidity passes. Tap a token to copy its contract address or use its chart button for five-minute candles and available actions. Pins and Watchlist additions sync through the server.
 
 The top right menu holds search, pause, sound and chain settings. Search and pause apply to the current list on this device. Changes to watched chains affect the scanner on every device.
 
@@ -28,7 +28,7 @@ The Volume Screener shows unpinned pools admitted from Chrome and their first-ca
 
 Hover over or open **Discovery** for Workspace and Volume Screener. **Review** contains Trade Examples, Discovery History and Tracked Pools. Click the feed status to see scanner details. Global search is available with Cmd/Ctrl + K. Alerts, shortcuts, chain selection, sound and workspace reset are below the Watchlist.
 
-The **Watchlist** in the sidebar shows manually added pools on selected chains. Right-click a verified screener row and choose **Add to Watchlist**, or press W on a focused row. Click a Watchlist row to select it. Shift-click extends a range through the scrolled list. Cmd/Ctrl-click toggles individual rows. Press Delete or Backspace, use the context menu or click Remove to confirm removal. Escape clears selection.
+The **Watchlist** in the sidebar shows manually added pools and pairs that pass the one-hour liquidity check on selected chains. Right-click a verified screener row and choose **Add to Watchlist**, or press W on a focused row. Click a Watchlist row to select it. Shift-click extends a range through the scrolled list. Cmd/Ctrl-click toggles individual rows. Press Delete or Backspace, use the context menu or click Remove to confirm removal. Escape clears selection.
 
 **Workspace** shows **New Pair Volume** and **24H Trending Pairs** on the left. Their search boxes filter the displayed rows. Click column headers to sort or a token cell's empty space to expand details. The right side contains two live tables. Click a signal's token to open its chart.
 

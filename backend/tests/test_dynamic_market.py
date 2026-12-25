@@ -7,6 +7,7 @@ from app.db import Database, STAGING_GRACE_MS, WATCHLIST_VOLUME_USD, STAGING_AGE
 from app.dexscreener import remaining_cache_seconds
 from app.market_scheduler import due_batches, refresh_intervals
 from app.scanner import Scanner
+from app.pair_timeline import pair_timeline
 
 NOW = 1_800_000_000_000
 ADDRESS = 'A' * 32
@@ -190,12 +191,14 @@ def test_missing_pair_creation_time_does_not_remove_unavailable_watchlist_pool(m
         db.close()
 
 
-def test_age_uses_standard_qualification_and_waits_for_the_hour_quote(monkeypatch):
+@pytest.mark.parametrize('liquidity,volume', [(5000, None), (25000, 100), (5000, 1000000)])
+def test_hour_liquidity_promotes_and_keeps_quotes_live(monkeypatch, tmp_path, liquidity, volume):
     async def scenario():
         timestamp = NOW
         monkeypatch.setattr('app.db.now_ms', lambda: timestamp)
         monkeypatch.setattr('app.scanner.now_ms', lambda: timestamp)
-        db = Database()
+        path = tmp_path / 'hour.db'
+        db = Database(path)
         scanner = Scanner(Settings(), db)
         pair_id = admit(db, market(NOW))
         try:
@@ -205,10 +208,20 @@ def test_age_uses_standard_qualification_and_waits_for_the_hour_quote(monkeypatc
             db.qualify(pair_id, '1m', 6_000)
             scanner.expire_staging()
             assert db.qualified()
-            db.set_market(pair_id, market(NOW), 0)
+            db.set_market(pair_id, market(NOW, liquidity, volume=volume), 0)
             scanner.expire_staging()
-            assert not db.qualified() and not db.watchlist_rows()
-            assert db.conn.execute('SELECT screener_removal_reason FROM discovery_history').fetchone()[0] == 'age_limit'
+            scanner.expire_staging()
+            assert not db.qualified()
+            entry, = db.watchlist_rows()
+            assert entry['watchlist_reason'] == 'survival'
+            assert entry['liquidity_usd'] == liquidity
+            assert db.screener_market_rows()[0]['watchlist_priority']
+            timeline = pair_timeline(path, 'solana', ADDRESS)
+            assert timeline['locations'] == ['Watchlist']
+            assert ('exited', 'hour_liquidity_passed') in [(e['kind'], e['reason']) for e in timeline['events']]
+            timestamp += 1000
+            db.set_market(pair_id, market(NOW, 4999), 0)
+            assert not db.watchlist_rows()
         finally:
             await scanner.stop()
             db.close()
@@ -269,3 +282,40 @@ def test_cache_window_uses_explicit_provider_headers():
     assert remaining_cache_seconds({'cache-control': 'max-age=20, s-maxage=2', 'age': '3'}) == 0
     assert remaining_cache_seconds({'cache-control': 'max-age=30, no-cache'}) == 0
     assert remaining_cache_seconds({}) == 0
+
+@pytest.mark.parametrize('case', ['missing', 'before', 'stale', 'low', 'pinned', 'dismissed', 'manual'])
+def test_hour_liquidity_boundaries_and_existing_choices(monkeypatch, case):
+    async def run():
+        timestamp = NOW
+        monkeypatch.setattr('app.db.now_ms', lambda: timestamp)
+        monkeypatch.setattr('app.scanner.now_ms', lambda: timestamp)
+        db = Database()
+        scanner = Scanner(Settings(), db)
+        try:
+            pair_id = admit(db, market(NOW))
+            if case == 'pinned':
+                db.set_pinned(pair_id, True)
+            if case in ('manual', 'dismissed'):
+                assert db.add_to_watchlist(pair_id)
+                if case == 'dismissed':
+                    db.remove_watchlist(db.watchlist_rows()[0]['id'])
+            timestamp += STAGING_AGE_MS - int(case == 'before')
+            db.set_market(pair_id, market(NOW, {'missing': None, 'low': 4999}.get(case, 5000)), 0)
+            timestamp += {'before': 1, 'stale': 180001}.get(case, 0)
+            scanner.expire_staging()
+            if case in ('missing', 'before', 'stale'):
+                assert db.qualified() and not db.watchlist_rows()
+                timestamp += 1000
+                db.set_market(pair_id, market(NOW, 5000), 0)
+                scanner.expire_staging()
+                assert db.watchlist_rows()[0]['watchlist_reason'] == 'survival'
+            elif case == 'manual':
+                assert [r['watchlist_reason'] for r in db.watchlist_rows()] == ['manual']
+                assert not db.qualified()
+            else:
+                assert not db.watchlist_rows()
+                assert bool(db.qualified()) == (case == 'pinned')
+        finally:
+            await scanner.stop()
+            db.close()
+    asyncio.run(run())

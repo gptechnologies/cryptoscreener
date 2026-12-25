@@ -8,7 +8,7 @@ import LiquidityAuditReport from './components/LiquidityAuditReport.jsx'
 import ScannerWorkspace from './components/ScannerWorkspace.jsx'
 import TradeExamples from './components/TradeExamples.jsx'
 import { DiscoveryTools, TriageToolbar, useTriage } from './components/DiscoveryTools.jsx'
-import { matchingAlert, pairKey as triagePairKey } from './triage.js'
+import { inWatchlist, matchingAlert, pairKey as triagePairKey } from './triage.js'
 import SignalScreeners from './components/SignalScreeners.jsx'
 import AppSidebar, { TopNavigation, PAGE_TITLES } from './components/AppSidebar.jsx'
 import TradingPlan from './components/TradingPlan.jsx'
@@ -41,7 +41,7 @@ const API = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replac
 const STREAM_WS = `${API.replace(/^http/, 'ws')}/ws/streaming`
 const PAGE_SIZE = 50
 const EMPTY_ROWS = []
-const watchlistReasons = { trending: 'Trending 24H match', survival: 'Passed the one-hour survival check',
+const watchlistReasons = { trending: 'Trending 24H match', survival: 'Passed the one-hour liquidity check ($5K minimum)',
   exceptional_volume: '$1M+ 24h volume', first_1m_volume: 'First 1m volume ≥ $50K',
   first_5m_volume: 'First 5m volume ≥ $100K', first_1h_volume: 'First 1h volume ≥ $1M', manual: 'Added manually' }
 const SIDEBAR_KEY = 'chainIdeasSidebarCollapsed'
@@ -1302,7 +1302,7 @@ export default function App() {
     : feedStatus(health, { offline, preview })
   const watchedQualified = useMemo(() => qualifiedPairs.filter(pair => watchedChains.includes(pair.chain || 'solana')), [qualifiedPairs, watchedKey])
   const tracked = (watchlistPairs ?? EMPTY_ROWS).filter(pair => watchedChains.includes(pair.chain))
-  const manualPairs = tracked.filter(pair => pair.watchlist_reason === 'manual')
+  const watchlistEntries = tracked.filter(pair => inWatchlist(pair.watchlist_reason))
   const visibleTrending = trendingPairs.filter(pair => watchedChains.includes(pair.chain) && !hiddenTrending.has(pair.id) && pair.pair_created_at > sortAt - 86400000)
   const trendingStale = health?.trending_stale_after_seconds ?? health?.market_stale_after_seconds ?? 180
   const clearTrending = async (_scope, ids) => {
@@ -1326,7 +1326,7 @@ export default function App() {
       navigate('examples', target.id)
     }}>
     {phone && showWorkspace ? <MobileDiscovery key={watchedKey} api={API} preview={preview}
-      qualified={watchedQualified} trending={visibleTrending} manual={manualPairs}
+      qualified={watchedQualified} trending={visibleTrending} watchlist={watchlistEntries}
       staleAfter={qualifiedTableProps.staleAfterSeconds} trendingStale={trendingStale}
       feed={feed} offline={offline} loading={loading} refreshedAt={sortAt}
       chains={watchedChains} chainOptions={health?.available_chains} chainsPending={chainsPending}
@@ -1337,7 +1337,7 @@ export default function App() {
     <HoverChart api={API} preview={preview} />
     <div className="app-frame" data-collapsed={collapsed || undefined}>
     <AppSidebar key={watchedKey} collapsed={collapsed} onToggle={() => setCollapsed(previous => !previous)}
-      rows={manualPairs} loading={watchlistPairs === null && !offline} onClear={clearSelected}
+      rows={watchlistEntries} loading={watchlistPairs === null && !offline} onClear={clearSelected}
       pendingAction={pendingAction} staleAfterSeconds={qualifiedTableProps.staleAfterSeconds}>
         <TriageToolbar />
         <ChainSelector chains={watchedChains} options={health?.available_chains} pending={chainsPending} disabled={!preview && !health} error={chainError} onChange={changeChains} />

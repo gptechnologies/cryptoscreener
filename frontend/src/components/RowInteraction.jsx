@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Button, TableCell } from './ui.jsx'
 import { addedTime, dateTime } from '../formatting.js'
 import { useTriage } from './DiscoveryTools.jsx'
-import { rowEditor } from '../triage.js'
+import { inWatchlist, rowEditor } from '../triage.js'
 
 export const CLEAR_SCOPE_NAMES = {
   unpinned: 'New Pair Volume',
@@ -138,7 +138,7 @@ export function RowActionsMenu({ id, token, disabled, pinned, onPin, onRemove, o
   const triage = useTriage()
   const triageEnabled = pair && triage && !triage.preview
   const watch = triageEnabled && (['unpinned', 'pinned', 'trending', 'signal'].includes(scope)
-    || (scope === 'watchlist' && pair.source_pair_id)) && !pair.intake_pending && pair.watchlist_reason !== 'manual'
+    || (scope === 'watchlist' && pair.source_pair_id)) && !pair.intake_pending && !inWatchlist(pair.watchlist_reason)
   const canHide = triageEnabled && ['unpinned', 'pinned', 'watchlist'].includes(scope)
   const actionKeys = triage?.keys || {}
   const open = Boolean(openAt && !disabled)

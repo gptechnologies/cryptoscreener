@@ -135,12 +135,12 @@ function PhoneList({ scanner, rows, now, staleAfter, loading, offline, query, co
   </section>
 }
 
-function PairSheet({ pair, api, preview, qualified, manual, pending, onPin, onPreviewWatch, close, offline }) {
+function PairSheet({ pair, api, preview, qualified, watchlist, pending, onPin, onPreviewWatch, close, offline }) {
   const triage = useTriage()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const target = pinTarget(pair, qualified)
-  const watched = manual.some(row => pairKey(row) === pairKey(pair))
+  const watched = watchlist.some(row => pairKey(row) === pairKey(pair))
   async function save(action) {
     if (busy || pending) return
     setBusy(true)
@@ -172,7 +172,7 @@ function PairSheet({ pair, api, preview, qualified, manual, pending, onPin, onPr
 }
 
 export default function MobileDiscovery(props) {
-  const { qualified, trending, manual, chains, feed, offline, refreshedAt, preview } = props
+  const { qualified, trending, watchlist, chains, feed, offline, refreshedAt, preview } = props
   const now = useNow()
   const { hidden } = useTriage()
   const [{ page, direction }, navigate] = useState({ page: 0, direction: 0 })
@@ -191,8 +191,8 @@ export default function MobileDiscovery(props) {
   const signal = scope === 'above' || scope === 'surging'
   const sampleTime = signal ? now : refreshedAt
   const rows = useMemo(() => frozen?.rows || listRows(scope, {
-    qualified, trending, manual, hidden, now: sampleTime, offline: disconnected,
-  }), [scope, qualified, trending, manual, hidden, sampleTime, disconnected, frozen])
+    qualified, trending, watchlist, hidden, now: sampleTime, offline: disconnected,
+  }), [scope, qualified, trending, watchlist, hidden, sampleTime, disconnected, frozen])
   const visible = useMemo(() => filterRows(rows, query), [rows, query])
   const close = () => setPanel(null)
   const move = delta => navigate(current => ({ page: nextPage(current.page, delta), direction: delta }))

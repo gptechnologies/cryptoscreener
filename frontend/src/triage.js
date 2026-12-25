@@ -1,3 +1,4 @@
+export const inWatchlist = reason => reason === 'manual' || reason === 'survival'
 import { quoteState } from './screener.js'
 
 export const pairKey = pair => `${pair.chain ?? 'solana'}/${pair.pair_address}`
