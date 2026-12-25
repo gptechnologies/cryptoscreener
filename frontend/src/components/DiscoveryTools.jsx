@@ -115,7 +115,11 @@ export function DiscoveryTools({ api, rows, staleAfterSeconds, offline, preview,
     const key = pairKey(pair)
     if (requests.current.has(key)) return
     requests.current.add(key)
-    try { await update(`/api/qualified/${pair.source_pair_id ?? pair.id}/watchlist`, {}, 'POST'); notify(`${pairName(pair)} is on the Watchlist.`) }
+    try {
+      await update(`/api/qualified/${pair.source_pair_id ?? pair.id}/watchlist`, {}, 'POST')
+      notify(`${pairName(pair)} is on the Watchlist.`)
+      return true
+    }
     catch (err) { notify(err.message, null, true) }
     finally { requests.current.delete(key) }
   }, [notify, update])

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import MobileDiscovery, { usePhoneLayout } from './components/MobileDiscovery.jsx'
 import Icon from './components/Icon.jsx'
 import HoverChart, { chartTarget } from './components/HoverChart.jsx'
 import PairTimeline from './components/PairTimeline.jsx'
@@ -159,10 +160,10 @@ async function copyContract(value) {
   fallback.style.position = 'fixed'
   fallback.style.opacity = '0'
   document.body.appendChild(fallback)
-  fallback.select()
-  const copied = document.execCommand('copy')
-  fallback.remove()
-  if (!copied) throw new Error('Clipboard unavailable')
+  try {
+    fallback.select()
+    if (!document.execCommand('copy')) throw new Error('Clipboard unavailable')
+  } finally { fallback.remove() }
 }
 
 function CopyButton({ value }) {
@@ -864,6 +865,7 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(SIDEBAR_KEY, String(collapsed)) } catch {}
   }, [collapsed])
+  const phone = usePhoneLayout()
   const showWorkspace = view === 'workspace'
   const [exampleSource, setExampleSource] = useState(null)
   const [reviewTarget, setReviewTarget] = useState(null)
@@ -1104,6 +1106,9 @@ export default function App() {
     }
     const onVisible = () => { if (!document.hidden) refresh() }
     document.addEventListener('visibilitychange', onVisible)
+    const onOffline = () => setOffline(true)
+    window.addEventListener('offline', onOffline)
+    window.addEventListener('pageshow', onVisible)
     window.addEventListener('online', refresh)
     window.addEventListener('scanner:refresh', refresh)
     const fallback = window.setInterval(refresh, 5000)
@@ -1114,6 +1119,8 @@ export default function App() {
       healthController?.abort()
       window.clearTimeout(debounce)
       document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('offline', onOffline)
+      window.removeEventListener('pageshow', onVisible)
       window.removeEventListener('online', refresh)
       window.removeEventListener('scanner:refresh', refresh)
       window.clearInterval(fallback)
@@ -1318,6 +1325,15 @@ export default function App() {
       setExampleSource(null)
       navigate('examples', target.id)
     }}>
+    {phone && showWorkspace ? <MobileDiscovery key={watchedKey} api={API} preview={preview}
+      qualified={watchedQualified} trending={visibleTrending} manual={manualPairs}
+      staleAfter={qualifiedTableProps.staleAfterSeconds} trendingStale={trendingStale}
+      feed={feed} offline={offline} loading={loading} refreshedAt={sortAt}
+      chains={watchedChains} chainOptions={health?.available_chains} chainsPending={chainsPending}
+      chainError={chainError} onChains={changeChains} sound={soundEnabled} onSound={toggleSound}
+      copyContract={copyContract} onPin={pinQualified} pending={pendingAction}
+      onPreviewWatch={pair => setWatchlistPairs(rows => [{ ...pair, watchlist_reason: 'manual',
+        source_pair_id: pair.id, watchlist_added_at: Date.now() }, ...rows])} /> : <>
     <HoverChart api={API} preview={preview} />
     <div className="app-frame" data-collapsed={collapsed || undefined}>
     <AppSidebar key={watchedKey} collapsed={collapsed} onToggle={() => setCollapsed(previous => !previous)}
@@ -1414,5 +1430,6 @@ export default function App() {
       onOpenTrades={filters => { setLedgerFilters(filters); navigate('trades') }} /></main>}
     </div>
   </div>
+    </>}
   </DiscoveryTools>
 }

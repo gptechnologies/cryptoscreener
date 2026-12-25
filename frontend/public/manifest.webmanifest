@@ -1,0 +1,12 @@
+{
+  "name": "ChainIdeas Discovery",
+  "short_name": "ChainIdeas",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#171412",
+  "theme_color": "#171412",
+  "icons": [
+    { "src": "/chainideas.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

@@ -60,18 +60,9 @@ function Candles({ data }) {
   </>
 }
 
-function Panel({ target, api, preview }) {
-  const ref = useRef(null)
-  const { chartPool: pool, chartChain: chain, chartName: name, chartLabel: label } = target.dataset
+function useChart(api, preview, chain, pool) {
   const key = new URLSearchParams({ chain, pool }).toString()
   const [data, setData] = useState(() => preview ? illustration() : null)
-  useLayoutEffect(() => {
-    const box = target.getBoundingClientRect()
-    const panel = ref.current
-    const left = box.right + 12 + panel.offsetWidth <= window.innerWidth - 8 ? box.right + 12 : box.left - panel.offsetWidth - 12
-    panel.style.left = Math.max(8, Math.min(window.innerWidth - panel.offsetWidth - 8, left)) + 'px'
-    panel.style.top = Math.max(8, Math.min(window.innerHeight - panel.offsetHeight - 8, box.top - 24)) + 'px'
-  }, [target, data])
   useEffect(() => {
     if (preview) return
     const controller = new AbortController()
@@ -94,9 +85,32 @@ function Panel({ target, api, preview }) {
     const timer = setInterval(load, 15000)
     return () => { controller.abort(); clearTimeout(initial); clearInterval(timer) }
   }, [key, api, preview])
+  return data
+}
+
+function ChartBody({ data }) {
+  return !data || data.error ? <div className="mini-empty">{data ? 'Chart unavailable' : 'Loading chart…'}</div> : <Candles data={data} />
+}
+
+export function InlineChart({ api, preview, pair }) {
+  const data = useChart(api, preview, pair.chain || 'solana', pair.pair_address)
+  return <div className="inline-chart"><ChartBody data={data} /></div>
+}
+
+function Panel({ target, api, preview }) {
+  const ref = useRef(null)
+  const { chartPool: pool, chartChain: chain, chartName: name, chartLabel: label } = target.dataset
+  const data = useChart(api, preview, chain, pool)
+  useLayoutEffect(() => {
+    const box = target.getBoundingClientRect()
+    const panel = ref.current
+    const left = box.right + 12 + panel.offsetWidth <= window.innerWidth - 8 ? box.right + 12 : box.left - panel.offsetWidth - 12
+    panel.style.left = Math.max(8, Math.min(window.innerWidth - panel.offsetWidth - 8, left)) + 'px'
+    panel.style.top = Math.max(8, Math.min(window.innerHeight - panel.offsetHeight - 8, box.top - 24)) + 'px'
+  }, [target, data])
   return createPortal(<aside className="mini-chart" ref={ref} role="tooltip">
     <div className="mini-heading"><strong>{name}{label && name !== label ? ' · ' + label : ''}</strong><span>{preview ? 'Preview · ' : ''}5M · USD</span></div>
-    {!data || data.error ? <div className="mini-empty">{data ? 'Chart unavailable' : 'Loading chart…'}</div> : <Candles data={data} />}
+    <ChartBody data={data} />
   </aside>, document.body)
 }
 

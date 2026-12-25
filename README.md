@@ -14,6 +14,14 @@ bash scripts/deploy-ovh.sh VPS_IPV4
 
 The VPS downloads that commit from GitHub, backs up any existing deployment, starts the persistent browser and HTTPS scanner, and checks discovery. The Mac checks for a password challenge over HTTPS. [OVH setup and recovery](deploy/OVH_DEPLOY.md) covers first login, updates, and the private browser viewer.
 
+## iPhone Discovery
+
+Open the existing HTTPS scanner address in Safari and use the same website login. To launch directly from the Home Screen, open the root URL, choose Share → Add to Home Screen, enable Open as Web App and tap Add. Access still follows the server's login and network rules. The phone needs an internet connection.
+
+Swipe left or right through New Pair Volume, 24H Trending Pairs, Above 5M VWAP, 5M Highs + Volume, Pinned and Watchlist. Tap Discovery to jump to a list. Watchlist matches the manual desktop sidebar list. Tap a token to copy its contract address or use its chart button for five-minute candles and available actions. Pins and Watchlist additions sync through the server.
+
+The top right menu holds search, pause, sound and chain settings. Search and pause apply to the current list on this device. Changes to watched chains affect the scanner on every device.
+
 ## Screener controls
 
 The Volume Screener shows unpinned pools admitted from Chrome and their first-candle verification status. Pinning moves a pool into the Pinned Screener on the right, and unpinning returns it. The scanner updates all active pairs automatically. Pins persist across restarts.
