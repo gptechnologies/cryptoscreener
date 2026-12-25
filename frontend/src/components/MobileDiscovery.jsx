@@ -1,11 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { contractFor, filterRows, listRows, nextPage, pinTarget, scanners, swipeDirection } from '../mobileDiscovery.js'
-import { compactChange, quoteState } from '../screener.js'
+import { columnsForScreener, compactChange, defaultSort, nextSort, quoteState, selectScreener } from '../screener.js'
 import { useNow } from '../renderHooks.js'
 import { pairKey, externalChart } from '../triage.js'
 import { amount, shortAge } from './AppSidebar.jsx'
 import { InlineChart } from './HoverChart.jsx'
 import { useTriage } from './DiscoveryTools.jsx'
+import { ColumnSortButton } from './ScreenerTable.jsx'
+import ScreenerTitle from './ScreenerTitle.jsx'
 import ChainSelector from './ChainSelector.jsx'
 import Icon from './Icon.jsx'
 import { Dialog } from './ui.jsx'
@@ -83,10 +85,11 @@ const rowHeight = 55
 
 // Render only the visible rows and a buffer, even for very large snapshots.
 function PhoneList({ scanner, rows, now, staleAfter, loading, offline, query, copied,
-  scroll, onCopy, onChart, onMove }) {
+  scroll, onCopy, onChart, onMove, sort, onSort }) {
   const list = useRef(null)
   const [top, setTop] = useState(scroll.current[scanner.scope] || 0)
   const gestures = useSwipes(onMove)
+  const columns = columnsForScreener(scanner.scope)
   useLayoutEffect(() => {
     list.current.scrollTop = scroll.current[scanner.scope] || 0
   }, [scroll, scanner])
@@ -95,8 +98,13 @@ function PhoneList({ scanner, rows, now, staleAfter, loading, offline, query, co
     : query ? 'No matching pairs.' : scanner.scope === 'pinned' ? 'Pin a pair from its chart to see it here.'
     : scanner.scope === 'watchlist' ? 'Add a pair to your Watchlist from its chart.' : 'Waiting for matching pairs.'
   return <section className="phone-list" aria-label={scanner.title} {...gestures}>
-    <div className="phone-grid phone-head"><span>Token</span>
-      {scanner.metrics.map(label => <span key={label}>{label}</span>)}<span>Chart</span>
+    <div className="phone-grid phone-head">
+      {['Token', ...scanner.metrics].map(label => {
+        const column = columns.find(item => item.label === label)
+        return onSort && column ? <ColumnSortButton key={label} column={column} sort={sort} onSort={onSort} />
+          : <span key={label}>{label}</span>
+      })}
+      <span>Chart</span>
     </div>
     <div className="phone-scroll" ref={list} onScroll={event => {
       const offset = Math.max(0, event.currentTarget.scrollTop)
@@ -172,11 +180,12 @@ function PairSheet({ pair, api, preview, qualified, watchlist, pending, onPin, o
 }
 
 export default function MobileDiscovery(props) {
-  const { qualified, trending, watchlist, chains, feed, offline, refreshedAt, preview } = props
+  const { qualified, trending, watchlist, hiddenRows, chains, feed, offline, refreshedAt, preview } = props
   const now = useNow()
   const { hidden } = useTriage()
   const [{ page, direction }, navigate] = useState({ page: 0, direction: 0 })
   const [panel, setPanel] = useState(null)
+  const [sorts, setSorts] = useState({})
   const [queries, setQueries] = useState({})
   const [paused, setPaused] = useState({})
   const [copied, setCopied] = useState(null)
@@ -191,9 +200,20 @@ export default function MobileDiscovery(props) {
   const signal = scope === 'above' || scope === 'surging'
   const sampleTime = signal ? now : refreshedAt
   const rows = useMemo(() => frozen?.rows || listRows(scope, {
-    qualified, trending, watchlist, hidden, now: sampleTime, offline: disconnected,
-  }), [scope, qualified, trending, watchlist, hidden, sampleTime, disconnected, frozen])
-  const visible = useMemo(() => filterRows(rows, query), [rows, query])
+    qualified, trending, watchlist, hidden, hiddenRows, now: sampleTime, offline: disconnected,
+  }), [scope, qualified, trending, watchlist, hidden, hiddenRows, sampleTime, disconnected, frozen])
+  const customSort = sorts[scope]
+  const defaults = defaultSort(scope)
+  const staleAfter = scope === 'trending' ? props.trendingStale : props.staleAfter
+  const visible = useMemo(() => customSort
+    ? selectScreener(rows, { scope, query, sort: customSort, now: frozen?.now ?? sampleTime, staleAfterSeconds: staleAfter, pageSize: null }).visiblePairs
+    : filterRows(rows, query), [rows, query, customSort, scope, frozen, sampleTime, staleAfter])
+  function changeSort(key) {
+    const next = key && nextSort(customSort || defaults, key)
+    const reset = !next || (next.key === defaults.key && next.direction === defaults.direction)
+    scroll.current[scope] = 0
+    setSorts(current => ({ ...current, [scope]: reset ? null : next }))
+  }
   const close = () => setPanel(null)
   const move = delta => navigate(current => ({ page: nextPage(current.page, delta), direction: delta }))
   useEffect(() => () => clearTimeout(copyTimer.current), [])
@@ -225,19 +245,20 @@ export default function MobileDiscovery(props) {
     </header>
     <nav className="phone-nav" aria-label="Scanners">
       <button aria-label="Previous scanner" onClick={() => move(-1)}><Icon name="collapse" size={23} /></button>
-      <button className="phone-title" onClick={() => setPanel('lists')}>
-        <span aria-live="polite">{title}</span>
+      <ScreenerTitle key={scope} phone scope={scope} title={title} health={props.health} onNavigate={() => setPanel('lists')}>
         <span className="phone-dots" aria-hidden="true">{scanners.map((item, i) =>
           <i key={item.scope} data-active={page === i} />)}</span>
-      </button>
+      </ScreenerTitle>
       <button aria-label="Next scanner" onClick={() => move(1)}><Icon name="expand" size={23} /></button>
     </nav>
-    {(query || frozen) && <div className="phone-filters">
+    {(query || frozen || customSort) && <div className="phone-filters">
+      {customSort && <button onClick={() => changeSort(null)}>Reset sort</button>}
       {query && <button onClick={() => search('')}>Clear “{query}” ×</button>}
       {frozen && <button onClick={pause}>Paused · Resume</button>}
     </div>}
-    <PhoneList key={scope + '/' + query} scanner={scanner} scroll={scroll} rows={visible}
-      now={frozen?.now ?? now} staleAfter={scope === 'trending' ? props.trendingStale : props.staleAfter}
+    <PhoneList key={`${scope}/${query}/${customSort?.key}/${customSort?.direction}`} scanner={scanner} scroll={scroll} rows={visible}
+      sort={customSort || defaults} onSort={signal || scope === 'unpinned' || scope === 'trending' ? changeSort : null}
+      now={frozen?.now ?? now} staleAfter={staleAfter}
       loading={props.loading} offline={disconnected} query={query} copied={copied}
       onCopy={copy} onChart={pair => setPanel({ pair })} onMove={move} />
     <span className="phone-feedback" role="status">{copied && 'Contract address copied'}</span>

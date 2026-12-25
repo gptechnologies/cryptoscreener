@@ -8,6 +8,8 @@ import { inWatchlist, rowEditor } from '../triage.js'
 export const CLEAR_SCOPE_NAMES = {
   unpinned: 'New Pair Volume',
   trending: '24H Trending Pairs',
+  above: 'Above 5M VWAP',
+  surging: '5M Highs + Volume',
   pinned: 'Pinned Screener',
   watchlist: 'Watchlist',
   discovery: 'Discovery',
@@ -15,7 +17,6 @@ export const CLEAR_SCOPE_NAMES = {
 }
 
 const CLEAR_CONSEQUENCES = {
-  trending: 'These rows will be hidden from this screener for this session. Other screeners are unchanged.',
   watchlist: 'These entries will not be added to the Watchlist again automatically. Screener pools are preserved.',
   streaming: 'Their underlying Volume and Pinned Screener rows will also be deleted.',
   discovery: 'Any matching saved screener rows will also be deleted.',
@@ -115,8 +116,9 @@ export function ClearSelectedButton({ selection, scope, onClear, pendingAction, 
         onCancel={event => { event.preventDefault(); dismiss() }}>
         <form onSubmit={submit}>
           <h2 id={titleId}>Remove {confirmIds.length} selected {confirmIds.length === 1 ? 'row' : 'rows'} from {CLEAR_SCOPE_NAMES[scope]}?</h2>
-          <p id={descriptionId}>{['watchlist', 'trending'].includes(scope)
-            ? CLEAR_CONSEQUENCES[scope]
+          <p id={descriptionId}>{['trending', 'above', 'surging'].includes(scope)
+            ? 'These rows will be hidden from this screener for this session. Saved pools are preserved.'
+            : scope === 'watchlist' ? CLEAR_CONSEQUENCES.watchlist
             : ['This permanently removes saved pool data and prevents these exact pools from appearing again.', CLEAR_CONSEQUENCES[scope], 'This cannot be undone.'].filter(Boolean).join(' ')}</p>
           <div className="clear-rows-dialog-actions">
             <Button variant="stone" size="sm" type="button" onClick={dismiss}>Cancel</Button>

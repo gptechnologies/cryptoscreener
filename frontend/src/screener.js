@@ -10,13 +10,21 @@ export const SCREENER_COLUMNS = [
 
 const volumeColumns = SCREENER_COLUMNS.filter(column => !column.key.startsWith('price_change_'))
 
+const signalColumns = [
+  ...SCREENER_COLUMNS.filter(column => ['symbol', 'pair_age'].includes(column.key)),
+  { key: 'volume_m5', label: '5M Vol', title: 'Total 5-minute volume' },
+  ...SCREENER_COLUMNS.filter(column => ['liquidity_usd', 'price_change_5m'].includes(column.key)),
+]
+const aboveColumns = [...signalColumns, { key: 'distance', label: 'vs VWAP', title: 'Percentage above estimated 5-minute VWAP' }]
+const surgingColumns = [...signalColumns, { key: 'ratio', label: 'RVOL', title: '5-minute volume relative to the preceding pace' }]
+
 export function columnsForScreener(scope) {
+  if (scope === 'above') return aboveColumns
+  if (scope === 'surging') return surgingColumns
   return ['unpinned', 'trending'].includes(scope) ? volumeColumns : SCREENER_COLUMNS
 }
 
 const tokenCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
-
-const metricSortKeys = new Set(SCREENER_COLUMNS.map(column => column.key))
 
 const venueNames = {
   pumpfun: 'Pump.fun', 'pump-fun': 'Pump.fun', pumpswap: 'PumpSwap',
@@ -30,12 +38,19 @@ export function venueName(dexId) {
 }
 
 export function defaultSort(scope = 'unpinned') {
+  if (scope === 'above') return { key: 'distance', direction: 'desc' }
+  if (scope === 'surging') return { key: 'ratio', direction: 'desc' }
   if (scope === 'discovery') return { key: 'discovered_at', direction: 'desc' }
   return { key: scope === 'watchlist' ? 'watchlist_added_at' : scope === 'pinned' ? 'pinned_at' : 'qualified_at', direction: 'desc' }
 }
 
+export function nextSort(sort, key) {
+  const ascending = sort.key === key ? sort.direction === 'desc' : key === 'symbol' || key === 'pair_age'
+  return { key, direction: ascending ? 'asc' : 'desc' }
+}
+
 export function validSort(sort, scope = 'unpinned') {
-  const visibleMetric = ['unpinned', 'trending'].includes(scope) ? volumeColumns.some(column => column.key === sort?.key) : metricSortKeys.has(sort?.key)
+  const visibleMetric = columnsForScreener(scope).some(column => column.key === sort?.key)
   return (visibleMetric || sort?.key === defaultSort(scope).key) && ['asc', 'desc'].includes(sort?.direction)
     ? { key: sort.key, direction: sort.direction } : defaultSort(scope)
 }
@@ -49,7 +64,7 @@ export function readPanelSort(storage, scope) {
 }
 
 export function belongsToPanel(pair, scope) {
-  return ['watchlist', 'trending'].includes(scope) || Boolean(pair.pinned_at) === (scope === 'pinned')
+  return ['watchlist', 'trending', 'above', 'surging'].includes(scope) || Boolean(pair.pinned_at) === (scope === 'pinned')
 }
 
 export function matchesQuery(pair, query) {
@@ -114,6 +129,7 @@ export function selectScreener(pairs, { query = '', scope = 'unpinned', page = 1
     .sort((a, b) => a.rank - b.rank ||
       (a.rank === 2 ? 0 : multiplier * (typeof a.value === 'string'
         ? tokenCollator.compare(a.value, b.value) : a.value - b.value)) ||
+      (key === 'ratio' && b.pair.volume_m5 - a.pair.volume_m5) ||
       (b.pair.admitted_at ?? b.pair.qualified_at ?? 0) - (a.pair.admitted_at ?? a.pair.qualified_at ?? 0) ||
       (b.pair.id || 0) - (a.pair.id || 0))
     .map(item => item.pair)

@@ -30,7 +30,9 @@ Hover over or open **Discovery** for Workspace and Volume Screener. **Review** c
 
 The **Watchlist** in the sidebar shows manually added pools and pairs that pass the one-hour liquidity check on selected chains. Right-click a verified screener row and choose **Add to Watchlist**, or press W on a focused row. Click a Watchlist row to select it. Shift-click extends a range through the scrolled list. Cmd/Ctrl-click toggles individual rows. Press Delete or Backspace, use the context menu or click Remove to confirm removal. Escape clears selection.
 
-**Workspace** shows **New Pair Volume** and **24H Trending Pairs** on the left. Their search boxes filter the displayed rows. Click column headers to sort or a token cell's empty space to expand details. The right side contains two live tables. Click a signal's token to open its chart.
+**Workspace** has four screeners. Click a screener name to see its criteria and how pools enter, rank or leave. Click again, click outside or press Escape to close. Search by token, name or address, click a column heading to sort, and click again to reverse it. Each desktop screener remembers its own sort. **Reset sort** restores its default ranking.
+
+**Pause** freezes just that table. On desktop, changing the search or sort also resumes it. On the left, click a token cell's empty space to expand details. On the right, click a signal's token to open its chart. **Clear selected** in either signal table hides the checked pools only in that table until you reload the page.
 
 Hover over a token in the screeners, Watchlist or Discovery History to see up to two hours of five-minute candles. The preview reads local data only. It uses completed five-minute candles or aggregates complete groups of five one-minute candles. Gold dots mark candles built from observed DEX Screener prices. Those candles can miss trades between samples and omit volume. The last data timestamp is Eastern time. Gaps stay empty. The scanner keeps three hours of price samples and archives completed candles returned by normal provider requests going forward.
 

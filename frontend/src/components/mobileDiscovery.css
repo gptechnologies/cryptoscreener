@@ -63,7 +63,11 @@
   background: var(--surface-raised);
   border-block: 1px solid var(--line);
 }
-.phone-head span:first-child { text-align: left; }
+.phone-head:has(.sort-button) { padding-block: 0; }
+.phone-head button.sort-button { justify-content: flex-end; gap: 1px; color: var(--muted); }
+.phone-head button.sort-button:first-child { justify-content: flex-start; }
+.phone-head button.sort-button[data-direction] { color: var(--accent-strong); }
+.phone-head > span:first-child { text-align: left; }
 .phone-head span:last-child { text-align: center; }
 .phone-row { font: clamp(11px,3.15vw,14px) var(--font-code); font-variant-numeric: tabular-nums; }
 .phone-row > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

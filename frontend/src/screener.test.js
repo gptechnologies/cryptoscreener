@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectScreener, quoteState, readPanelSort, compactChange, fullChange, observationAge, validSort, feedStatus } from './screener.js'
+import { columnsForScreener, defaultSort, nextSort, selectScreener, quoteState, readPanelSort, compactChange, fullChange, observationAge, validSort, feedStatus } from './screener.js'
 
 const pairs = Array.from({ length: 101 }, (_, index) => ({
   id: index + 1, symbol: `COIN${index}`, name: `Token number ${index}`, qualified_at: index + 1,
@@ -181,4 +181,41 @@ test('compact changes fit while full values retain detail precision', () => {
   assert.equal(fullChange(12345.67), '+12345.7%')
   assert.equal(compactChange(-1234567), '-1.2M%')
   assert.equal(compactChange(null), '—')
+})
+
+test('signal panels search independently and preserve eligible trending pools even when pinned', () => {
+  const rows = [
+    { ...pairs[0], pinned_at: 1, distance: 5, ratio: 8, volume_m5: 1400 },
+    { ...pairs[1], distance: 10, ratio: 4, volume_m5: 2800 },
+    { ...pairs[2], distance: 1, ratio: 4, volume_m5: 3400 },
+  ]
+  const ids = (scope, query, sort) => selectScreener(rows, { scope, query, sort }).visiblePairs.map(row => row.id)
+  assert.deepEqual(ids('above'), [2, 1, 3])
+  assert.deepEqual(ids('surging'), [1, 3, 2])
+  for (const scope of ['above', 'surging']) {
+    assert.deepEqual(ids(scope, 'coin0'), [1])
+    assert.deepEqual(ids(scope, 'NUMBER 1'), [2])
+    assert.deepEqual(ids(scope, 'PoolXyZ2'), [3])
+    assert.deepEqual(ids(scope, 'TokenAbC1'), [2])
+    assert.deepEqual(ids(scope, 'tokenabc1'), [])
+    const byVolume = nextSort(defaultSort(scope), 'volume_m5')
+    assert.deepEqual(ids(scope, '', byVolume), [3, 2, 1])
+    assert.deepEqual(ids(scope, '', nextSort(byVolume, 'volume_m5')), [1, 2, 3])
+    assert.deepEqual(ids(scope, '', nextSort(byVolume, 'symbol')), [1, 2, 3])
+  }
+})
+
+test('signal sort preferences validate against each table’s visible columns', () => {
+  const saved = { key: 'ratio', direction: 'asc' }
+  const storage = { getItem: key => key === 'scannerSort:surging' ? JSON.stringify(saved) : null }
+  assert.deepEqual(readPanelSort(storage, 'surging'), saved)
+  assert.deepEqual(readPanelSort(storage, 'above'), { key: 'distance', direction: 'desc' })
+  assert.deepEqual(validSort(saved, 'above'), defaultSort('above'))
+  assert.deepEqual(validSort(defaultSort('above'), 'surging'), { key: 'ratio', direction: 'desc' })
+  for (const scope of ['above', 'surging']) {
+    for (const { key } of columnsForScreener(scope)) {
+      assert.deepEqual(validSort({ key, direction: 'asc' }, scope), { key, direction: 'asc' })
+    }
+    assert.deepEqual(validSort({ key: 'volume_h24', direction: 'desc' }, scope), defaultSort(scope))
+  }
 })

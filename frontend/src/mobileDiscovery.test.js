@@ -52,3 +52,11 @@ test('desktop and phone Watchlists include hourly survivors alongside manual ent
   assert.equal(inWatchlist('manual'), true)
   assert.equal(inWatchlist('exceptional_volume'), false)
 })
+
+test('signal dismissals follow the session across layouts without affecting other lists', () => {
+  const session = { ...data, hiddenRows: { above: new Set([pair.id]), surging: new Set() } }
+  assert.equal(listRows('above', session).length, 0)
+  assert.equal(listRows('surging', session).length, 1)
+  assert.deepEqual(listRows('unpinned', session), [pair])
+  assert.deepEqual(listRows('trending', session), [pair])
+})

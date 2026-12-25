@@ -30,6 +30,7 @@ export default function ScannerWorkspace({ panels, layout, onLayoutChange }) {
 
   function start(event) {
     if (event.button !== 0 || !event.isPrimary || gesture.current) return
+    if (event.target.closest('.screener-title, .screener-help')) return
     const handle = event.target.closest('[data-layout-handle], .screener-heading')
     if (!handle) return
     const id = handle.closest('[data-workspace-panel]')?.dataset.workspacePanel

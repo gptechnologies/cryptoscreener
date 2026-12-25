@@ -22,9 +22,9 @@ export function contractFor(pair) {
   return pair.token_address?.trim() || null
 }
 
-export function listRows(scope, { qualified, trending, watchlist, hidden, now, offline }) {
+export function listRows(scope, { qualified, trending, watchlist, hidden, hiddenRows, now, offline }) {
   if (scope === 'above' || scope === 'surging') {
-    return offline ? [] : signalRows(trending, qualified, now, hidden)[scope]
+    return offline ? [] : signalRows(trending, qualified, now, hidden)[scope].filter(pair => !hiddenRows?.[scope]?.has(pair.id))
   }
   const pairs = scope === 'watchlist' ? watchlist : scope === 'trending' ? trending : qualified
   const { visiblePairs } = selectScreener(pairs, { scope, now, pageSize: null })
